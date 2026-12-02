@@ -261,7 +261,9 @@ function validateDatabaseUri(uri, { production = false, test = false } = {}) {
   try {
     parsed = new URL(uri);
   } catch {
-    throw new Error('MONGODB_URI must be a valid MongoDB connection string.');
+    throw new Error(
+      'MONGODB_URI must be a valid MongoDB connection string. Use mongodb+srv://USER:URL_ENCODED_PASSWORD@HOST.mongodb.net/DB_NAME without quotes or placeholder text.',
+    );
   }
 
   if (!['mongodb:', 'mongodb+srv:'].includes(parsed.protocol) || !parsed.hostname) {

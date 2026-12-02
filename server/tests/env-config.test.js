@@ -63,7 +63,6 @@ assert.doesNotMatch(local.stdout + local.stderr, /127\.0\.0\.1|localhost/);
 
 const fromLocalEnvFile = loadConfig({}, [
   'NODE_ENV',
-  'MONGODB_URI',
   'JWT_SECRET',
   'JWT_REFRESH_SECRET',
 ]);
@@ -98,6 +97,31 @@ assert.equal(localWithUri.DOCUMENT_STORAGE, 'auto');
 const invalidLocalMongo = loadConfig({ MONGODB_URI: 'postgres://localhost/hrm' });
 assert.notEqual(invalidLocalMongo.status, 0);
 assert.match(invalidLocalMongo.stderr, /MONGODB_URI must use mongodb:\/\/ or mongodb\+srv:\/\//);
+
+const malformedLocalMongo = loadConfig({ MONGODB_URI: 'mongodb://[invalid/cyethack_hr' });
+assert.notEqual(malformedLocalMongo.status, 0);
+assert.match(malformedLocalMongo.stderr, /URL_ENCODED_PASSWORD.*without quotes or placeholder text/);
+
+const invalidImportCheck = spawnSync(
+  process.execPath,
+  ['scripts/check-imports.js'],
+  {
+    cwd: SERVER_DIR,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...BASE_ENV,
+      NODE_ENV: 'production',
+      MONGODB_URI: 'mongodb://[invalid/cyethack_hr',
+      JWT_SECRET: ACCESS_SECRET,
+      JWT_REFRESH_SECRET: REFRESH_SECRET,
+    },
+  },
+);
+assert.notEqual(invalidImportCheck.status, 0);
+assert.match(invalidImportCheck.stderr, /\[CONFIG CHECK FAILED\] server\/config\/env\.js/);
+assert.match(invalidImportCheck.stderr, /URL_ENCODED_PASSWORD.*without quotes or placeholder text/);
+assert.doesNotMatch(invalidImportCheck.stderr, /\[IMPORT CHECK FAILED\]/);
 
 const missingProduction = loadConfig({
   NODE_ENV: 'production',

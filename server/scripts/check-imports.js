@@ -11,6 +11,14 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = ['routes', 'controllers', 'services', 'models'];
 
+try {
+  require('../config/env');
+} catch (err) {
+  console.error('[CONFIG CHECK FAILED] server/config/env.js');
+  console.error(`  ${err.message}`);
+  process.exit(1);
+}
+
 let failed = false;
 let checked = 0;
 
