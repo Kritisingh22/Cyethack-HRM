@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Environment secrets - never commit real credentials
+.env
+.env.local
+.env.*
+!.env.example
+server/.env.*
+!server/.env.example
+server/.env
+
+# Build output
+client/dist/
+client/build/
+
+# Uploaded files (runtime data, not source)
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Local Google Drive service-account keys (never commit)
+server/secrets/
+
+# Logs
+*.log
+npm-debug.log*
+logs/
+
+# Test artifacts
+coverage/
+INTEGRATION_REPORT.md
+PAYSLIP_PDF_FIX_REPORT.md
+test_*.pdf
+*.test.pdf
+test_payslip.pdf
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+LIGHTHOUSE_QA_FIX_REPORT.md

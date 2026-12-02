@@ -1,0 +1,35 @@
+# One-command run of the whole stack: MongoDB + the API/portal.
+#
+#   1) copy server/.env.example to server/.env
+#   2) docker compose up --build
+#   3) open http://localhost:5000   (then run the seed once — see README)
+#
+# NOTE: cookies are marked "Secure" only when NODE_ENV=production, which needs
+# HTTPS. For a quick LOCAL trial over plain http, the default below uses
+# development mode. For real deployment set NODE_ENV=production and put this
+# behind an HTTPS reverse proxy (or a platform that terminates TLS).
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    env_file:
+      - server/.env
+    ports:
+      - "5000:5000"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  mongo-data:
+  uploads:
