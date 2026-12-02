@@ -6,26 +6,13 @@
  * - CY: Company prefix
  * - YYMM: Joining year/month (e.g., 0125 = January 2025)
  * - INITIALS: First letter of first name + first letter of last name
- * - SERIAL: Department-specific 3-digit serial number
+ * - SERIAL: Prefix-specific sequence (minimum 3 digits)
  * 
- * Department serial ranges:
- * - Engineering: 100-199
- * - HR: 200-299
- * - Other category 1: 300-399 (configurable)
- * - Other category 2: 400-499 (configurable)
+ * Serials are allocated atomically per date/name prefix. They never wrap, so
+ * deleting an employee cannot make a previously issued ID available again.
  */
 
 const Counter = require('../models/Counter');
-
-const DEPARTMENT_SERIAL_MAP = {
-  'Engineering': { start: 100, end: 199 },
-  'Human Resources': { start: 200, end: 299 },
-  'HR': { start: 200, end: 299 },
-  'Project Management': { start: 300, end: 399 },
-  'Project': { start: 300, end: 399 },
-};
-
-const DEFAULT_SERIAL_RANGE = { start: 100, end: 999 };
 
 /**
  * Extract initials from full name
@@ -45,15 +32,6 @@ function getInitials(fullName) {
 }
 
 /**
- * Get the serial range for a department
- * @param {string} department 
- * @returns {{start: number, end: number}}
- */
-function getSerialRange(department) {
-  return DEPARTMENT_SERIAL_MAP[department] || DEFAULT_SERIAL_RANGE;
-}
-
-/**
  * Generate the date prefix from joining date
  * Format: YYMM (e.g., 0125 for January 2025)
  * @param {Date|string} joiningDate 
@@ -67,34 +45,27 @@ function getDatePrefix(joiningDate) {
 }
 
 /**
- * Generate the next serial number for a department
+ * Generate the next serial number for an employee-ID prefix.
  * Uses atomic counter increment
- * @param {string} department 
+ * @param {string} prefix
  * @returns {Promise<number>}
  */
-async function getNextSerial(department) {
-  const range = getSerialRange(department);
-  const counterKey = `employee:${department}:${range.start}`;
-  
-  const counter = await Counter.findByIdAndUpdate(
-    counterKey,
-    { $inc: { seq: 1 } },
-    { 
-      new: true, 
-      upsert: true,
-      setDefaultsOnInsert: true 
+async function getNextSerial(prefix) {
+  const counterKey = `employee-id:${prefix}`;
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const counter = await Counter.findByIdAndUpdate(
+        counterKey,
+        { $inc: { seq: 1 } },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      );
+      return counter.seq;
+    } catch (error) {
+      // Concurrent first-time upserts can race on the counter's _id index.
+      if (error.code !== 11000 || attempt === 4) throw error;
     }
-  );
-  
-  let serial = counter.seq;
-  
-  // If we've exceeded the range, wrap around to the start
-  if (serial > range.end) {
-    serial = range.start;
-    await Counter.findByIdAndUpdate(counterKey, { seq: serial });
   }
-  
-  return serial;
 }
 
 /**
@@ -105,13 +76,14 @@ async function getNextSerial(department) {
  * @param {string} params.department - Department name
  * @returns {Promise<string>} Generated employee ID
  */
-async function generateEmployeeId({ fullName, joiningDate, department }) {
+async function generateEmployeeId({ fullName, joiningDate }) {
   const initials = getInitials(fullName);
   const datePrefix = getDatePrefix(joiningDate);
-  const serial = await getNextSerial(department);
+  const prefix = `CY${datePrefix}${initials}`;
+  const serial = await getNextSerial(prefix);
   const serialStr = serial.toString().padStart(3, '0');
-  
-  return `CY${datePrefix}${initials}${serialStr}`;
+
+  return `${prefix}${serialStr}`;
 }
 
 /**
@@ -121,8 +93,12 @@ async function generateEmployeeId({ fullName, joiningDate, department }) {
  */
 async function employeeIdExists(employeeId) {
   const Employee = require('../models/Employee');
-  const existing = await Employee.findOne({ employeeId });
-  return !!existing;
+  const User = require('../models/User');
+  const [employee, user] = await Promise.all([
+    Employee.exists({ employeeId }),
+    User.exists({ employeeId }),
+  ]);
+  return !!(employee || user);
 }
 
 /**
@@ -131,12 +107,11 @@ async function employeeIdExists(employeeId) {
  * @param {number} maxRetries 
  * @returns {Promise<string>}
  */
-async function generateUniqueEmployeeId(params, maxRetries = 10) {
+async function generateUniqueEmployeeId(params, maxRetries = 10000) {
   for (let i = 0; i < maxRetries; i++) {
     const id = await generateEmployeeId(params);
     const exists = await employeeIdExists(id);
     if (!exists) return id;
-    // If collision, the counter should have advanced, so next iteration will get new serial
   }
   throw new Error('Unable to generate unique employee ID after maximum retries');
 }
@@ -146,9 +121,6 @@ module.exports = {
   generateUniqueEmployeeId,
   getInitials,
   getDatePrefix,
-  getSerialRange,
   getNextSerial,
   employeeIdExists,
-  DEPARTMENT_SERIAL_MAP,
-  DEFAULT_SERIAL_RANGE,
 };

@@ -332,11 +332,11 @@ exports.create = catchAsync(async (req, res) => {
   const emailLower = String(body.email).trim().toLowerCase();
   const existingUser = await User.findOne({ email: emailLower });
   if (existingUser) {
-    throw ApiError.conflict('An account with this official email already exists.');
+    throw ApiError.conflict('An account with this official email already exists.', 'email');
   }
   const existingEmp = await Employee.findOne({ email: emailLower });
   if (existingEmp) {
-    throw ApiError.conflict('An employee record with this official email already exists.');
+    throw ApiError.conflict('An employee record with this official email already exists.', 'email');
   }
 
   // ---- validate departmentId / designationId ----
@@ -473,63 +473,84 @@ exports.create = catchAsync(async (req, res) => {
       await session.endSession();
     }
   } else {
-    /* Standalone fallback: safe sequential writes. Employee first so
-       the user link has a target; if user creation fails the employee
-       row is left (no orphaned user without an employee). */
-    emp = await Employee.create({
-      employeeId: body.employeeId,
-      fullName: body.fullName,
-      firstName,
-      lastName,
-      email: emailLower,
-      personalEmail: body.personalEmail || null,
-      phone: body.phone || null,
-      gender: body.gender || null,
-      dateOfBirth: body.dateOfBirth || null,
-      address: body.address || null,
-      emergencyContact: body.emergencyContact || null,
-      department: body.department,
-      departmentId: body.departmentId || null,
-      designation: body.designation,
-      designationId: body.designationId || null,
-      manager: creator.role === 'MANAGER' ? creator.employeeId : (body.manager || null),
-      reportingManagerId: creator.role === 'MANAGER' ? creator._id : (body.reportingManagerId || null),
-      employmentType: body.employmentType || 'Full-time',
-      workMode: body.workMode || 'On-site',
-      workLocation: body.workLocation || 'office',
-      bloodGroup: body.bloodGroup || 'Unknown',
-      assignedHrId: creator.role === 'HR' ? (creator.employeeId || null) : (body.assignedHrId || null),
-      location: body.location || null,
-      joiningDate: body.joiningDate,
-      salary: isPrivileged && body.salary != null ? Number(body.salary) : 0,
-      grade: body.grade || null,
-      status: body.status || 'Active',
-      createdBy: creator._id,
-      createdByRole: creator.role,
-    });
-    user = await User.create({
-      employeeId: body.employeeId,
-      username: body.username,
-      fullName: body.fullName,
-      email: emailLower,
-      passwordHash,
-      role: requestedRole,
-      permissions: permissionsFor(requestedRole),
-      department: body.department,
-      designation: body.designation,
-      manager: creator.role === 'MANAGER' ? creator._id : null,
-      status: 'active',
-      isVerified: false,
-      accountStatus: 'pending-activation',
-      mustChangePassword: true,
-      activationToken: activationTokenHash,
-      activationTokenExpires,
-    });
-    emp.user = user._id;
-    emp.userId = String(user._id);
-    await emp.save();
-    user.employeeId = body.employeeId;
-    await user.save();
+    /* Standalone MongoDB does not support transactions, so compensate every
+       partial write if either side of the employee/user link fails. */
+    try {
+      emp = await Employee.create({
+        employeeId: body.employeeId,
+        fullName: body.fullName,
+        firstName,
+        lastName,
+        email: emailLower,
+        personalEmail: body.personalEmail || null,
+        phone: body.phone || null,
+        gender: body.gender || null,
+        dateOfBirth: body.dateOfBirth || null,
+        address: body.address || null,
+        emergencyContact: body.emergencyContact || null,
+        department: body.department,
+        departmentId: body.departmentId || null,
+        designation: body.designation,
+        designationId: body.designationId || null,
+        manager: creator.role === 'MANAGER' ? creator.employeeId : (body.manager || null),
+        reportingManagerId: creator.role === 'MANAGER' ? creator._id : (body.reportingManagerId || null),
+        employmentType: body.employmentType || 'Full-time',
+        workMode: body.workMode || 'On-site',
+        workLocation: body.workLocation || 'office',
+        bloodGroup: body.bloodGroup || 'Unknown',
+        assignedHrId: creator.role === 'HR' ? (creator.employeeId || null) : (body.assignedHrId || null),
+        location: body.location || null,
+        joiningDate: body.joiningDate,
+        salary: isPrivileged && body.salary != null ? Number(body.salary) : 0,
+        grade: body.grade || null,
+        status: body.status || 'Active',
+        createdBy: creator._id,
+        createdByRole: creator.role,
+      });
+      user = await User.create({
+        employeeId: body.employeeId,
+        username: body.username,
+        fullName: body.fullName,
+        email: emailLower,
+        passwordHash,
+        role: requestedRole,
+        permissions: permissionsFor(requestedRole),
+        department: body.department,
+        designation: body.designation,
+        manager: creator.role === 'MANAGER' ? creator._id : null,
+        status: 'active',
+        isVerified: false,
+        accountStatus: 'pending-activation',
+        mustChangePassword: true,
+        activationToken: activationTokenHash,
+        activationTokenExpires,
+      });
+      emp.user = user._id;
+      emp.userId = String(user._id);
+      await emp.save();
+      user.employeeId = body.employeeId;
+      await user.save();
+    } catch (writeError) {
+      const cleanupErrors = [];
+      if (user) {
+        try {
+          await User.deleteOne({ _id: user._id });
+        } catch (cleanupError) {
+          cleanupErrors.push(cleanupError);
+        }
+      }
+      if (emp) {
+        try {
+          await Employee.deleteOne({ _id: emp._id });
+        } catch (cleanupError) {
+          cleanupErrors.push(cleanupError);
+        }
+      }
+      if (cleanupErrors.length) {
+        console.error('[employee.create] partial-write cleanup failed:', cleanupErrors.map((error) => error.message));
+      }
+      throw writeError;
+    }
   }
 
   // ---- audit ----
@@ -734,7 +755,7 @@ exports.update = catchAsync(async (req, res) => {
       const emailLower = String(changes.email).trim().toLowerCase();
       if (emailLower !== linkedUser.email) {
         const taken = await User.findOne({ email: emailLower, _id: { $ne: linkedUser._id } });
-        if (taken) throw ApiError.conflict('This official email is already used by another account.');
+        if (taken) throw ApiError.conflict('This official email is already used by another account.', 'email');
         userChanges.email = emailLower;
         emp.email = emailLower; // keep Employee and User in sync
       }

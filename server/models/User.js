@@ -7,7 +7,13 @@ const { ROLES } = require("../utils/permissions");
 
 const userSchema = new mongoose.Schema(
   {
-    employeeId: { type: String, unique: true, sparse: true, trim: true },
+    employeeId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+      set: (value) => value == null || (typeof value === 'string' && !value.trim()) ? undefined : value,
+    },
     fullName: { type: String, required: true, trim: true },
     email: {
       type: String,
@@ -23,6 +29,7 @@ const userSchema = new mongoose.Schema(
       sparse: true,
       trim: true,
       index: true,
+      set: (value) => value == null || (typeof value === 'string' && !value.trim()) ? undefined : value,
     }, // login username; generated from employeeId or email prefix at provisioning
     passwordHash: { type: String, required: true, select: false }, // never sent to clients
     role: { type: String, enum: ROLES, default: "EMPLOYEE", index: true },

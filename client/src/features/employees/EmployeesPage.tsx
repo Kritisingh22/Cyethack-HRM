@@ -21,6 +21,7 @@ import { buildRosterId, money } from '@/lib/format';
 import { dateRange, niceDate } from '@/lib/date';
 import { canCreateEmployees, canSeeSalary } from '@/data/nav';
 import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
 import {
   createEmployee as createEmployeeApi,
   updateEmployee as updateEmployeeApi,
@@ -299,25 +300,31 @@ export function EmployeesPage() {
         grade: values.grade.trim() || undefined,
         status: (values.status as EmployeeStatus) || 'Active',
       };
-      const res = await createEmployeeApi(params);
-      /* Hold the one-time credentials in state so the success modal can show
-       * them exactly once. After the modal closes they cannot be retrieved. */
-      setCreatingCredential({
-        employeeId: res.employee.employeeId,
-        loginUserId: res.employee.userId,
-        employeeName: res.employee.fullName,
-        department: res.employee.department,
-        designation: res.employee.designation,
-        role: 'EMPLOYEE',
-        accountStatus: 'pending-activation',
-        username: res.credentials.username,
-        tempPassword: res.credentials.tempPassword,
-        welcomeText: res.welcomeText,
-        activationToken: '', // no longer returned by the server
-        creatorName: user?.name ?? '—',
-        creatorRole: user?.role ?? '—',
-      });
-      toast(`${res.employee.fullName} joined with ID ${res.employee.employeeId}. One-time credentials shown below.`, 'success');
+      try {
+        const res = await createEmployeeApi(params);
+        await refetchKeys(['employees']);
+        /* Hold the one-time credentials in state so the success modal can show
+         * them exactly once. After the modal closes they cannot be retrieved. */
+        setCreatingCredential({
+          employeeId: res.employee.employeeId,
+          loginUserId: res.employee.userId,
+          employeeName: res.employee.fullName,
+          department: res.employee.department,
+          designation: res.employee.designation,
+          role: 'EMPLOYEE',
+          accountStatus: 'pending-activation',
+          username: res.credentials.username,
+          tempPassword: res.credentials.tempPassword,
+          welcomeText: res.welcomeText,
+          activationToken: '', // no longer returned by the server
+          creatorName: user?.name ?? '—',
+          creatorRole: user?.role ?? '—',
+        });
+        toast(`${res.employee.fullName} joined with ID ${res.employee.employeeId}. One-time credentials shown below.`, 'success');
+      } catch (error) {
+        toast(apiErrorMessage(error), 'error');
+        throw error;
+      }
       return;
     }
     // Demo mode: local generation

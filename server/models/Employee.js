@@ -19,6 +19,7 @@ const employeeSchema = new mongoose.Schema(
       type: String,
       lowercase: true,
       trim: true,
+      set: (value) => value == null || (typeof value === 'string' && !value.trim()) ? undefined : value,
       unique: true,
       sparse: true,
     }, // official/work email — unique when present

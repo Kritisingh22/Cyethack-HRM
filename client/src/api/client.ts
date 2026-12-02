@@ -207,13 +207,16 @@ function parseTtl(value: unknown, fallbackMs: number): number {
 /** Parse the safe error payload of a non-OK API response. */
 async function errorFromResponse(res: Response): Promise<ApiError> {
   let message = `Request failed (${res.status}).`;
+  let field: string | undefined;
   try {
     const body = await res.json();
-    if (body && typeof body.error === 'string' && body.error) message = body.error;
+    if (body && typeof body.message === 'string' && body.message) message = body.message;
+    else if (body && typeof body.error === 'string' && body.error) message = body.error;
+    if (body && typeof body.field === 'string') field = body.field;
   } catch {
     /* non-JSON error body — keep the generic message */
   }
-  return new ApiError(res.status, message);
+  return new ApiError(res.status, message, field);
 }
 
 /** One fetch against the real HRM API (same-origin, cookies included). */

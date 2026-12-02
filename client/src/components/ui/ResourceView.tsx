@@ -105,6 +105,8 @@ export function ResourceView<T>({
   const [creating, setCreating] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   /* Memoized so the Modal's focus-restore effect does not re-run on every
      keystroke (ResourceView re-renders as the user types). An inline arrow
@@ -131,6 +133,7 @@ export function ResourceView<T>({
     if (!form) return;
     setValues(initialValues(form, null));
     setInvalid({});
+    setFieldErrors({});
     setCreating(true);
   };
 
@@ -138,24 +141,32 @@ export function ResourceView<T>({
     if (!form) return;
     setValues(initialValues(form, row));
     setInvalid({});
+    setFieldErrors({});
     setEditRow(row);
   };
 
   const submit = async () => {
-    if (!form) return;
+    if (!form || submitting) return;
     const bad: Record<string, boolean> = {};
     form.forEach((f) => {
       if (f.required && !String(values[f.key] ?? '').trim()) bad[f.key] = true;
     });
     setInvalid(bad);
     if (Object.keys(bad).length) return;
+    setSubmitting(true);
     try {
       if (creating && onCreate) await onCreate(values);
       else if (editRow && onUpdate) await onUpdate(editRow, values);
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && 'field' in error && typeof error.field === 'string') {
+        setInvalid({ [error.field]: true });
+        setFieldErrors({ [error.field]: error.message });
+      }
       /* onCreate/onUpdate already surfaced a toast with the error —
          keep the modal open so the user can correct and retry. */
       return;
+    } finally {
+      setSubmitting(false);
     }
     setCreating(false);
     setEditRow(null);
@@ -296,8 +307,8 @@ export function ResourceView<T>({
               >
                 Cancel
               </button>
-              <button className="btn btn-primary" onClick={submit} type="button">
-                {creating ? createLabel ?? 'Add' : 'Save changes'}
+              <button className="btn btn-primary" onClick={submit} type="button" disabled={submitting}>
+                {submitting ? (creating ? 'Adding...' : 'Saving...') : creating ? createLabel ?? 'Add' : 'Save changes'}
               </button>
             </>
           }
@@ -316,8 +327,14 @@ export function ResourceView<T>({
                         next[f2.key] = '';
                       });
                     setValues(next);
+                      setInvalid((current) => ({ ...current, [f.key]: false }));
+                      setFieldErrors((current) => {
+                        const nextErrors = { ...current };
+                        delete nextErrors[f.key];
+                        return nextErrors;
+                      });
                   })}
-                  <div className="err">Please enter the {f.label.toLowerCase()}.</div>
+                  <div className="err">{fieldErrors[f.key] || `Please enter the ${f.label.toLowerCase()}.`}</div>
                 </div>
               ))}
           </div>
@@ -333,8 +350,14 @@ export function ResourceView<T>({
                         next[f2.key] = '';
                       });
                     setValues(next);
+                      setInvalid((current) => ({ ...current, [f.key]: false }));
+                      setFieldErrors((current) => {
+                        const nextErrors = { ...current };
+                        delete nextErrors[f.key];
+                        return nextErrors;
+                      });
                   })}
-                  <div className="err">Please enter the {f.label.toLowerCase()}.</div>
+                  <div className="err">{fieldErrors[f.key] || `Please enter the ${f.label.toLowerCase()}.`}</div>
                 </div>
               ))}
             </div>

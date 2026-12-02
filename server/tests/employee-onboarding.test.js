@@ -163,9 +163,43 @@ const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${Stri
       },
     });
     ok("37. duplicate email → 409", dupEmail.status === 409);
+    ok("37a. duplicate email identifies field", dupEmail.body.field === "email" && !!dupEmail.body.message);
     // Verify no orphan: only one User record with this email
     const dupUsers = await User.countDocuments({ email: "newhire.employee@cyethack.com" });
     ok("38. no orphan user from duplicate email", dupUsers === 1);
+
+    const { errorHandler } = require("../middleware/errorHandler");
+    const duplicateErrorResponse = {
+      status(status) { this.statusCode = status; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    errorHandler(
+      { code: 11000, keyPattern: { employeeId: 1 }, message: "duplicate key" },
+      { method: "POST", path: "/api/employees" },
+      duplicateErrorResponse,
+      () => {},
+    );
+    ok("38a. E11000 maps employeeId to a field-specific 409", duplicateErrorResponse.statusCode === 409
+      && duplicateErrorResponse.body.field === "employeeId"
+      && duplicateErrorResponse.body.message === "Employee ID already exists.");
+
+    const originalUserCreate = User.create;
+    User.create = async () => { throw new Error("simulated user-write failure"); };
+    try {
+      await apiJson("POST", "/api/employees", {
+        access: hr.access,
+        body: {
+          fullName: "Rollback Test",
+          email: "rollback.test@cyethack.com",
+          department: "Engineering",
+          designation: "Engineer",
+          joiningDate: "2026-12-01",
+        },
+      });
+    } finally {
+      User.create = originalUserCreate;
+    }
+    ok("38b. failed linked-user write rolls back employee", await Employee.countDocuments({ email: "rollback.test@cyethack.com" }) === 0);
 
     // ============ Employee cannot create employee (403) ============
     const empCreate = await apiJson("POST", "/api/employees", {
@@ -319,6 +353,44 @@ const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${Stri
     ok("65. concurrent creation: both 201", statuses[0] === 201 && statuses[1] === 201, JSON.stringify(statuses));
     const empIds = await Employee.find({ email: { $in: ["conc.b@cyethack.com", "conc.c@cyethack.com"] } }).distinct("employeeId");
     ok("66. concurrent IDs are unique", empIds.length === 2 && new Set(empIds).size === 2);
+
+    // ============ Empty optional unique values and deleted-ID history ============
+    const emptyIdA = await Employee.create({
+      employeeId: "CY3007EW001",
+      fullName: "Empty Optional A",
+      email: "",
+    });
+    const emptyIdB = await Employee.create({
+      employeeId: "CY3007EW002",
+      fullName: "Empty Optional B",
+      email: null,
+    });
+    ok("67. blank optional emails are omitted from sparse index", !emptyIdA.email && !emptyIdB.email);
+    await Employee.deleteMany({ _id: { $in: [emptyIdA._id, emptyIdB._id] } });
+
+    const { generateUniqueEmployeeId } = require("../utils/employeeIdGenerator");
+    const idParams = { fullName: "Deleted Record Worker", joiningDate: "2030-07-01", department: "Engineering" };
+    const deletedId = await generateUniqueEmployeeId(idParams);
+    await Employee.create({ employeeId: deletedId, fullName: idParams.fullName });
+    await Employee.deleteOne({ employeeId: deletedId });
+    const afterDeleteId = await generateUniqueEmployeeId(idParams);
+    ok("68. generated IDs do not reuse deleted employee IDs", deletedId !== afterDeleteId);
+
+    const userOnlyId = "CY3108UP001";
+    await User.create({
+      employeeId: userOnlyId,
+      username: "orphan-probe",
+      fullName: "Unique Orphan Probe",
+      email: "orphan.probe@cyethack.com",
+      passwordHash: "test-hash",
+    });
+    const orphanAwareId = await generateUniqueEmployeeId({
+      fullName: "Unique Orphan Probe",
+      joiningDate: "2031-08-01",
+      department: "Engineering",
+    });
+    ok("69. generated IDs avoid user-only legacy records", orphanAwareId !== userOnlyId);
+    await User.deleteOne({ employeeId: userOnlyId });
 
     // Cleanup
     await Employee.deleteMany({ email: { $regex: "@cyethack\\.com$" } });
