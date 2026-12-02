@@ -25,7 +25,8 @@ function assertConnectedToExpectedDatabase(uri) {
   const expectedDatabase = decodeURIComponent(expected.pathname.slice(1)) || (cfg.NODE_ENV === 'test' ? 'test' : '');
   const expectedPort = Number(expected.port);
   if (
-    actual.host !== expected.hostname ||
+    (expected.protocol !== 'mongodb+srv:' &&
+      actual.host.toLowerCase() !== expected.hostname.toLowerCase()) ||
     (expected.port && actual.port !== expectedPort) ||
     actual.name !== expectedDatabase
   ) {
