@@ -1464,9 +1464,12 @@ table.data tbody tr:hover {
   box-shadow: 0 1px 4px #00000040;
 }
 .welcome-bar {
-  display: flex;
+  display: inline-flex;
   align-items: flex-start;
   gap: 14px;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--surface);
   border: 1px solid var(--border);
   border-left: 3px solid var(--teal);
