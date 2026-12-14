@@ -74,6 +74,43 @@ export async function openDocument(id: string, fallbackName?: string): Promise<v
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+export interface DocumentViewUrl {
+  url: string;
+  expiresIn: number;
+  provider: string;
+  mimeType?: string;
+  filename?: string;
+}
+
+/**
+ * Ask the server for a short-lived presigned inline URL (R2). Authorisation
+ * is re-checked server-side; the URL itself expires in ~5 minutes and never
+ * exposes bucket credentials.
+ */
+export async function fetchDocumentViewUrl(id: string): Promise<DocumentViewUrl> {
+  const res = await apiRequest(`/api/documents/${encodeURIComponent(id)}/view`);
+  return (await res.json()) as DocumentViewUrl;
+}
+
+/**
+ * Open a document using the presigned viewer. Falls back to the authenticated
+ * blob stream for legacy (non-R2) records or if the browser blocks the popup.
+ */
+export async function openDocumentView(id: string, fallbackName?: string): Promise<void> {
+  try {
+    const { url } = await fetchDocumentViewUrl(id);
+    const win = window.open(url, '_blank', 'noopener');
+    if (!win) throw new Error('Popup blocked');
+  } catch {
+    await openDocument(id, fallbackName);
+  }
+}
+
+/** Archive/delete one register document (server enforces documents:delete). */
+export async function deleteDocument(id: string): Promise<void> {
+  await apiRequest(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 /** Trigger a browser download for a blob. */
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);

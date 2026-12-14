@@ -19,8 +19,17 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useDrill } from '@/lib/useDrill';
 import { isApiSession } from '@/api/client';
-import { downloadBlob, documentErrorMessage, fetchDocumentBlob, openDocument } from '@/api/documents';
-import { officialUploadDocument, officialVerifyDocument } from '@/store/apiBridge';
+import {
+  downloadBlob,
+  documentErrorMessage,
+  fetchDocumentBlob,
+  openDocumentView,
+} from '@/api/documents';
+import {
+  officialDeleteDocument,
+  officialUploadDocument,
+  officialVerifyDocument,
+} from '@/store/apiBridge';
 import { niceDate } from '@/lib/date';
 import { filterDemoEmployees } from '@/lib/lookups';
 import type { DocumentRecord } from '@/types';
@@ -188,21 +197,20 @@ function UploadDocumentModal({
       );
 
       try {
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('title', (title || file.name).slice(0, 200));
-        fd.append('category', uploadCategory);
-        if (uploadOwner) fd.append('owner', uploadOwner);
-        if (uploadVisibility) fd.append('visibility', uploadVisibility);
-        if (description) fd.append('description', description);
-        if (expiryDate) fd.append('expiryDate', expiryDate);
-
         await officialUploadDocument({
           file,
           title: title || file.name,
           category: uploadCategory,
+          description: description || undefined,
           ownerEmployeeId: canManage && uploadOwner ? uploadOwner : null,
           visibility: canManage ? uploadVisibility : undefined,
+          onProgress: (percent) => {
+            setUploadItems((prev) =>
+              prev.map((item, idx) =>
+                idx === i ? { ...item, progress: percent } : item,
+              ),
+            );
+          },
         });
 
         setUploadItems((prev) =>
@@ -621,7 +629,7 @@ export function DocumentsPage() {
     }
     try {
       if (key === 'open') {
-        await openDocument(d.id, d.name);
+        await openDocumentView(d.id, d.name);
       } else if (key === 'download') {
         const { blob, filename } = await fetchDocumentBlob(d.id, { download: true, fallbackName: d.name });
         downloadBlob(blob, filename);
@@ -629,6 +637,13 @@ export function DocumentsPage() {
         await officialVerifyDocument(d.id);
         audit('Document verified', d.id);
         toast(`"${d.name}" verified.`, 'success');
+      } else if (key === 'delete') {
+        if (!window.confirm(`Delete "${d.name}"? The document is archived and removed from the register.`)) {
+          return;
+        }
+        await officialDeleteDocument(d.id);
+        audit('Document deleted', d.id);
+        toast(`"${d.name}" deleted.`, 'success');
       }
     } catch (err) {
       toast(documentErrorMessage(err), 'error');
@@ -642,6 +657,7 @@ export function DocumentsPage() {
         { key: 'download', label: 'Download' },
       ];
       if (canManage && d.status === 'Pending') base.push({ key: 'verify', label: 'Verify' });
+      if (canManage) base.push({ key: 'delete', label: 'Delete' });
       return base;
     }
     return canManage && d.status === 'Pending' ? [{ key: 'verify', label: 'Verify' }] : [];
@@ -735,6 +751,9 @@ export function DocumentsPage() {
             ['Owner', ownerName(d.owner)],
             ['Uploaded', niceDate(d.uploaded)],
             ['Status', <Pill status={d.status} key="st" />],
+            ...(d.description ? ([['Description', d.description]] as Array<[string, string]>) : []),
+            ...(d.size ? ([['Size', `${(d.size / 1024 / 1024).toFixed(2)} MB`]] as Array<[string, string]>) : []),
+            ...(d.referenceId ? ([['Reference', d.referenceId]] as Array<[string, string]>) : []),
             ['Record id', d.id],
           ]}
           form={canManage && !api ? form : undefined}

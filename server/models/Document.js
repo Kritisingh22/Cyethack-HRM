@@ -44,6 +44,15 @@ const documentSchema = new mongoose.Schema(
         'contract',
         'certificate',
         'other',
+        // Company-resource folder ids used by the frontend uploader.
+        'hr-manual',
+        'hr-policies',
+        'on-site-manual',
+        'on-site-policies',
+        'code-of-conduct',
+        'employee-guidelines',
+        'company-circulars',
+        'company-forms',
       ],
       default: 'Other',
       index: true,
@@ -60,7 +69,12 @@ const documentSchema = new mongoose.Schema(
     storageKey: { type: String, required: true }, // provider key (object-storage key)
     originalName: { type: String, required: true, maxlength: 255 },
     mimeType: { type: String, maxlength: 100 },
+    /** Lower-case file extension without the dot (pdf, docx, jpg …). */
+    fileExtension: { type: String, maxlength: 16, lowercase: true },
+    /** Bucket the object lives in (R2 only) — internal bookkeeping. */
+    bucketName: { type: String, maxlength: 128 },
     size: { type: Number, min: 0 },
+    description: { type: String, trim: true, maxlength: 1000 },
     uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     uploaderRole: { type: String }, // role snapshot at upload time
 
@@ -91,11 +105,31 @@ const documentSchema = new mongoose.Schema(
     timestamps: true,
     toJSON: {
       transform: (_doc, ret) => {
+        // Public field aliases (kept in sync with the canonical internal names).
+        // Storage internals are still stripped below — clients never see keys.
+        ret.documentName = ret.title;
+        ret.documentCategory = ret.category;
+        ret.employeeId =
+          ret.employee && ret.employee._id
+            ? String(ret.employee._id)
+            : ret.employee || ret.owner || null;
+        ret.uploadDate = ret.createdAt;
+        if (!ret.fileExtension && ret.originalName) {
+          const ext = String(ret.originalName).split('.').pop();
+          if (ext && ext !== ret.originalName) ret.fileExtension = ext.toLowerCase();
+        }
+        ret.status = ret.uploadStatus || 'active';
+        ret.isDeleted = ret.uploadStatus === 'deleted';
+        // Legacy workspace aliases.
+        ret.isVerified = Boolean(ret.verified);
+        ret.fileSize = ret.size;
+
         delete ret.storageKey;
         delete ret.r2Key;
         delete ret.driveFileId;
         delete ret.driveFolderId;
         delete ret.checksum;
+        delete ret.bucketName;
         return ret;
       },
     },

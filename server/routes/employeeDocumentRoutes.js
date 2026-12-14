@@ -8,10 +8,12 @@ const router = express.Router();
 router.use(authenticate);
 
 router.get('/', ctrl.list);
-router.get('/:id', ctrl.getOne);
-router.post('/', uploadLimiter, employeeDocumentUpload.single('file'), ctrl.upload);
+router.get('/my', ctrl.my);
+router.get('/:id/view', ctrl.view);
 router.get('/:id/download', ctrl.download);
 router.get('/:id/url', ctrl.getSignedUrl);
+router.get('/:id', ctrl.getOne);
+router.post('/', uploadLimiter, employeeDocumentUpload.single('file'), ctrl.upload);
 router.put('/:id', ctrl.update);
 router.post('/:id/verify', ctrl.verify);
 router.delete('/:id', ctrl.delete);

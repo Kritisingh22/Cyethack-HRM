@@ -516,6 +516,9 @@ export function mapDocument(d: Raw): DocumentRecord {
     uploadStatus:
       d.uploadStatus === 'missing' || d.uploadStatus === 'deleted' ? d.uploadStatus : 'active',
     referenceId: typeof d.referenceId === 'string' && d.referenceId ? d.referenceId : undefined,
+    description: typeof d.description === 'string' && d.description ? d.description : undefined,
+    fileExtension:
+      typeof d.fileExtension === 'string' && d.fileExtension ? d.fileExtension : undefined,
   };
 }
 

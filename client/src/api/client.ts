@@ -487,6 +487,84 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
 }
 
 /**
+ * Multipart upload with real byte-level progress (`XMLHttpRequest`).
+ *
+ * Uses the same bearer token / silent-refresh semantics as `apiRequest`, but
+ * exposes `onProgress(percent)` while the browser streams the body so upload
+ * dialogs can show genuine progress instead of a fake timer. Resolves with the
+ * parsed JSON body; failures throw a safe `ApiError`.
+ */
+export async function apiUploadWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (percent: number) => void,
+): Promise<T> {
+  const session = readSession();
+  if (!session || session.source !== 'api') {
+    throw new ApiError(401, 'Sign in with your work account to open official documents.');
+  }
+
+  let token = session.accessToken;
+  if (!token) {
+    const renewed = await renewRealSession();
+    if (!renewed) {
+      clearSession();
+      throw new ApiError(401, 'Your session has expired — please sign in again.');
+    }
+    token = renewed.accessToken;
+  }
+
+  const send = (accessToken: string) =>
+    new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', apiPath(path));
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+      xhr.upload.onprogress = (event) => {
+        if (!onProgress || !event.lengthComputable || !event.total) return;
+        // Cap at 99% until the server has actually stored the object.
+        onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+      };
+      xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+      xhr.onerror = () =>
+        reject(
+          new ApiError(
+            0,
+            'The HR server is unreachable. Check that it is running and try again.',
+          ),
+        );
+      xhr.ontimeout = () => reject(new ApiError(0, 'The upload timed out. Please try again.'));
+      xhr.send(form);
+    });
+
+  let result = await send(token);
+  if (result.status === 401) {
+    const renewed = await renewRealSession();
+    if (!renewed) {
+      clearSession();
+      throw new ApiError(401, 'Your session has expired — please sign in again.');
+    }
+    result = await send(renewed.accessToken);
+  }
+
+  if (result.status < 200 || result.status >= 300) {
+    throw await errorFromResponse(
+      new Response(result.text, {
+        status: result.status,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+  }
+
+  onProgress?.(100);
+  try {
+    return JSON.parse(result.text) as T;
+  } catch {
+    return undefined as T;
+  }
+}
+
+/**
  * Lightweight bootstrap: current user, permissions, unread notification
  * count and dashboard KPIs in one round trip. Used for the first paint
  * so the shell is never blocked on the full per-collection hydrate.

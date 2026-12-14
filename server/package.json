@@ -20,6 +20,7 @@
     "test:docs": "node tests/documents-api.test.js && node tests/documents-drive-unit.test.js",
     "test:docs-live": "node tests/documents-live.test.js",
     "check:storage": "node scripts/check-storage.js",
+    "check:r2": "node scripts/check-r2.js",
     "reconcile:storage": "node scripts/reconcile-storage.js"
   },
   "engines": {

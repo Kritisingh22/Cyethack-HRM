@@ -6,5 +6,5 @@ uploads/*
 .DS_Store
 coverage/
 .env.*
-.env.example
+!.env.example
 .scripts/sync-dist.js

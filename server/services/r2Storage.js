@@ -30,6 +30,7 @@ const {
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const cfg = require('../config/env');
 const ApiError = require('../utils/ApiError');
+const { contentDisposition } = require('../utils/contentDisposition');
 
 /* ---------------- client (lazy singleton) ---------------- */
 
@@ -60,8 +61,8 @@ function client() {
         accessKeyId: cfg.R2_ACCESS_KEY_ID,
         secretAccessKey: cfg.R2_SECRET_ACCESS_KEY,
       },
-      // Force path-style addressing for R2 compatibility.
-      s3ForcePathStyle: true,
+      // Force path-style addressing for R2 compatibility (SDK v3 option name).
+      forcePathStyle: true,
     });
   }
   return s3Client;
@@ -168,15 +169,40 @@ async function removeObject({ provider, key }) {
   }
 }
 
-/** Generate a short-lived signed URL for authorized download/preview. */
-async function getSignedDownloadUrl({ key, expiresIn }) {
+/**
+ * Generate a short-lived signed GET URL for authorized download/preview.
+ *
+ * The URL is always private (the bucket itself is never public) and expires
+ * after R2_SIGNED_URL_EXPIRY seconds (default 300 = 5 minutes).
+ *
+ * @param {object} opts
+ * @param {string} opts.key             R2 object key
+ * @param {number} [opts.expiresIn]     override expiry (seconds)
+ * @param {'inline'|'attachment'} [opts.disposition='attachment']
+ * @param {string} [opts.filename]      original filename for Content-Disposition
+ * @param {string} [opts.contentType]   stored MIME type for ResponseContentType
+ */
+async function getSignedDownloadUrl({
+  key,
+  expiresIn,
+  disposition = 'attachment',
+  filename,
+  contentType,
+} = {}) {
   if (!r2Configured()) throw new ApiError(503, 'Document storage is not configured on the server.');
   const safe = safeKey(key);
-  const command = new GetObjectCommand({
+  const params = {
     Bucket: cfg.R2_BUCKET_NAME,
     Key: safe,
-    ResponseContentDisposition: 'attachment',
-  });
+  };
+  if (disposition) {
+    params.ResponseContentDisposition = contentDisposition(
+      filename || safe.split('/').pop() || 'document',
+      disposition === 'attachment',
+    );
+  }
+  if (contentType) params.ResponseContentType = contentType;
+  const command = new GetObjectCommand(params);
   const expiry = expiresIn || cfg.R2_SIGNED_URL_EXPIRY;
   return getSignedUrl(client(), command, { expiresIn: expiry });
 }

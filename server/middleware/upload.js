@@ -69,6 +69,38 @@ function bytesMatchDeclared(declared, buffer) {
   return sniffMime(buffer) === expect;
 }
 
+/** Allowed extensions for each accepted MIME type. */
+const MIME_EXTENSIONS = {
+  'application/pdf': ['pdf'],
+  'application/msword': ['doc'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
+  'application/vnd.ms-excel': ['xls'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/jpg': ['jpg', 'jpeg'],
+  'image/png': ['png'],
+  'image/gif': ['gif'],
+  'text/plain': ['txt'],
+};
+
+/** Lower-case extension (no dot) of an uploaded filename, or ''. */
+function extensionOf(filename) {
+  const match = /\.([A-Za-z0-9]{1,12})$/.exec(String(filename || ''));
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * The filename extension must agree with the declared MIME type. This blocks
+ * misleading names such as `invoice.pdf.exe` and `.exe` payloads sent with a
+ * forged `Content-Type`. Types without a known extension mapping are accepted
+ * here and still subject to the MIME allowlist and magic-byte checks.
+ */
+function extensionMatchesMime(mimetype, filename) {
+  const allowed = MIME_EXTENSIONS[mimetype];
+  if (!allowed) return true; // no mapping — MIME allowlist still applies
+  return allowed.includes(extensionOf(filename));
+}
+
 /* ---------------- uploader factory ---------------- */
 
 /**
@@ -82,6 +114,11 @@ function createUploader({ maxMb = cfg.UPLOAD_MAX_MB, allowed = ALLOWED } = {}) {
     fileFilter: (req, file, cb) => {
       if (!allowed.has(file.mimetype)) {
         return cb(new ApiError(400, `Unsupported file type: ${file.mimetype}.`));
+      }
+      if (!extensionMatchesMime(file.mimetype, file.originalname)) {
+        return cb(
+          new ApiError(400, 'The file extension does not match its declared type.'),
+        );
       }
       cb(null, true);
     },
@@ -104,4 +141,14 @@ const employeeDocumentUpload = createUploader({
   ]),
 });
 
-module.exports = { upload, employeeDocumentUpload, createUploader, sniffMime, bytesMatchDeclared, ALLOWED, UPLOAD_DIR };
+module.exports = {
+  upload,
+  employeeDocumentUpload,
+  createUploader,
+  sniffMime,
+  bytesMatchDeclared,
+  extensionOf,
+  extensionMatchesMime,
+  ALLOWED,
+  UPLOAD_DIR,
+};

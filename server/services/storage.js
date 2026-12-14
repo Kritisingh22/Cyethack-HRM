@@ -178,8 +178,8 @@ async function removeObject({ provider, key }) {
 }
 
 /** Generate a short-lived signed URL for authorized download/preview (R2 only). */
-async function getSignedDownloadUrl({ key, expiresIn }) {
-  return r2.getSignedDownloadUrl({ key, expiresIn });
+async function getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType }) {
+  return r2.getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType });
 }
 
 module.exports = {

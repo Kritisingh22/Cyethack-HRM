@@ -7,7 +7,7 @@
    JSON parsing and the common verbs, so no feature module ever
    hand-rolls headers, base URLs or error mapping.
    ============================================================ */
-import { apiRequest } from '@/api/client';
+import { apiRequest, apiUploadWithProgress } from '@/api/client';
 import { ApiError } from '@/api/mockServer';
 
 export { ApiError };
@@ -45,12 +45,18 @@ export function apiErrorMessage(err: unknown): string {
 /**
  * POST/PUT a file as multipart/form-data (no JSON content-type header —
  * the browser adds the boundary itself).
+ *
+ * Pass `onProgress` to receive real byte-level upload progress (0–100).
  */
 export async function apiUpload<T>(
   method: 'POST' | 'PUT',
   path: string,
   form: FormData,
+  onProgress?: (percent: number) => void,
 ): Promise<T> {
+  if (method === 'POST' && onProgress) {
+    return apiUploadWithProgress<T>(path, form, onProgress);
+  }
   const res = await apiRequest(path, { method, body: form });
   return (await res.json()) as T;
 }

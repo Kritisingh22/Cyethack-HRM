@@ -22,10 +22,16 @@ const ApiError = require("../utils/ApiError");
 const catchAsync = require("../utils/catchAsync");
 const { logAudit } = require("../utils/audit");
 const { userHasPermission } = require("../utils/permissions");
-const { putObject, getObjectStream, removeObject } = require("../services/storage");
-const { bytesMatchDeclared } = require("../middleware/upload");
+const {
+  putObject,
+  getObjectStream,
+  removeObject,
+  getSignedDownloadUrl,
+} = require("../services/storage");
+const { bytesMatchDeclared, extensionOf } = require("../middleware/upload");
 const { contentDisposition } = require("../utils/contentDisposition");
 const { teamEmployeeIds } = require("../utils/teamScope");
+const cfg = require("../config/env");
 
 const SEES_ALL = ["ADMIN", "SUPER_ADMIN"];
 const CATEGORIES = Document.schema.path("category").enumValues;
@@ -93,6 +99,37 @@ function streamDocument(res, doc) {
   res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
   if (doc.size) res.setHeader("Content-Length", String(doc.size));
   res.setHeader("Content-Disposition", contentDisposition(doc.originalName, true));
+}
+
+/** Shared permission guard for read/download/view endpoints. */
+function canReadDocuments(user) {
+  return (
+    userHasPermission(user, "documents:read") ||
+    userHasPermission(user, "documents:read_own") ||
+    userHasPermission(user, "documents:download")
+  );
+}
+
+/** Load a live document and enforce object-level access. */
+async function loadReadableDocument(req, id = req.params.id) {
+  const doc = await Document.findById(id);
+  if (!doc || doc.uploadStatus === "deleted") throw ApiError.notFound("Document not found.");
+  if (!(await canAccessDocument(req.user, doc))) {
+    throw ApiError.forbidden("You do not have access to this document.");
+  }
+  return doc;
+}
+
+const R2_PROVIDER = "cloudflare-r2";
+
+/** Short-lived signed GET URL for an R2 object (5 minutes by default). */
+function signedUrlFor(doc, disposition) {
+  return getSignedDownloadUrl({
+    key: doc.storageKey,
+    disposition,
+    filename: doc.originalName,
+    contentType: doc.mimeType || "application/octet-stream",
+  });
 }
 
 exports.list = catchAsync(async (req, res) => {
@@ -256,6 +293,9 @@ exports.upload = catchAsync(async (req, res) => {
       uploadStatus: "active",
       originalName: req.file.originalname,
       mimeType: req.file.mimetype,
+      fileExtension: extensionOf(req.file.originalname) || undefined,
+      bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
+      description: String(req.body.description || "").slice(0, 1000) || undefined,
       size: put.size,
       uploadedBy: req.user._id,
       uploaderRole: req.user.role,
@@ -286,26 +326,36 @@ exports.upload = catchAsync(async (req, res) => {
   res.status(201).json({ document: doc });
 });
 
-/* GET /api/documents/:id/download  (inline by default, ?download=1 = attachment) */
+/* GET /api/documents/:id/download  (inline by default, ?download=1 = attachment).
+ *
+ * R2 objects are private. By default the bytes are streamed through this
+ * controller (compatible with the existing authenticated blob client). Pass
+ * ?redirect=1 to receive a 302 to a short-lived presigned GET URL instead —
+ * useful for browsers that can follow the redirect directly. */
 exports.download = catchAsync(async (req, res) => {
-  // Check permission
-  if (
-    !userHasPermission(req.user, "documents:read") &&
-    !userHasPermission(req.user, "documents:read_own") &&
-    !userHasPermission(req.user, "documents:download")
-  ) {
+  if (!canReadDocuments(req.user)) {
     throw ApiError.forbidden(
       "You do not have permission to download documents.",
     );
   }
 
-  const doc = await Document.findById(req.params.id);
-  if (!doc || doc.uploadStatus === "deleted") throw ApiError.notFound("Document not found.");
-  if (!(await canAccessDocument(req.user, doc))) {
-    throw ApiError.forbidden("You do not have access to this document.");
+  const doc = await loadReadableDocument(req);
+  const provider = doc.storageProvider || R2_PROVIDER;
+  const wantsAttachment = req.query.download === "1" || req.query.disposition === "attachment";
+  const attachment = wantsAttachment || !VIEWABLE.includes(doc.mimeType);
+
+  // Signed-URL fast path (R2 only) — no bytes pass through the app server.
+  if (provider === R2_PROVIDER && req.query.redirect === "1") {
+    const url = await signedUrlFor(doc, attachment ? "attachment" : "inline");
+    logAudit(req, {
+      action: "document.download",
+      targetType: "Document",
+      targetId: doc._id,
+      description: `Issued short-lived download URL for ${doc.referenceId || doc.title}`,
+    });
+    return res.redirect(302, url);
   }
 
-  const provider = doc.storageProvider || "cloudflare-r2";
   let result;
   try {
     result = await getObjectStream({ provider, key: doc.storageKey });
@@ -318,8 +368,6 @@ exports.download = catchAsync(async (req, res) => {
     throw e;
   }
 
-  const wantsAttachment = req.query.download === "1" || req.query.disposition === "attachment";
-  const attachment = wantsAttachment || !VIEWABLE.includes(doc.mimeType);
   res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
   if (doc.size) res.setHeader("Content-Length", String(doc.size));
   res.setHeader("Content-Disposition", contentDisposition(doc.originalName, attachment));
@@ -329,6 +377,58 @@ exports.download = catchAsync(async (req, res) => {
   });
   result.stream.pipe(res);
 });
+
+/* GET /api/documents/:id/view
+ *
+ * Returns a short-lived (default 5 min) presigned GET URL for inline preview.
+ * This is the preferred viewer for R2-backed documents: authorisation is
+ * checked here, then the browser fetches the object directly from R2 without
+ * the file ever becoming public. The response never contains bucket keys,
+ * access keys or other storage credentials. */
+exports.view = catchAsync(async (req, res) => {
+  if (!canReadDocuments(req.user)) {
+    throw ApiError.forbidden("You do not have permission to view documents.");
+  }
+
+  const doc = await loadReadableDocument(req);
+  const provider = doc.storageProvider || R2_PROVIDER;
+
+  if (provider !== R2_PROVIDER) {
+    // Legacy provider (local/Drive): there is no public URL seam, so stream
+    // the bytes inline through the authenticated endpoint instead.
+    res.setHeader("X-Document-Provider", provider);
+    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(doc._id))}/download`);
+  }
+
+  const expiresIn = cfg.R2_SIGNED_URL_EXPIRY || 300;
+  const url = await signedUrlFor(doc, "inline");
+
+  logAudit(req, {
+    action: "document.view",
+    targetType: "Document",
+    targetId: doc._id,
+    description: `Issued short-lived view URL for ${doc.referenceId || doc.title}`,
+  });
+
+  res.json({
+    url,
+    expiresIn,
+    provider: R2_PROVIDER,
+    mimeType: doc.mimeType || "application/octet-stream",
+    filename: doc.originalName,
+    document: {
+      id: String(doc._id),
+      documentName: doc.title,
+      documentCategory: doc.category,
+      referenceId: doc.referenceId,
+      size: doc.size,
+      uploadDate: doc.createdAt,
+    },
+  });
+});
+
+/* GET /api/documents/:id/url — alias of /view (kept for older clients). */
+exports.signedUrl = exports.view;
 
 /* GET /api/documents/reference/:referenceId/download — download by public reference */
 exports.downloadByReference = catchAsync(async (req, res) => {

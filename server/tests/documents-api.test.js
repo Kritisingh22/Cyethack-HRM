@@ -78,6 +78,14 @@ async function apiRaw(method, pathStr, { access } = {}) {
   return { status: res.status, headers: res.headers, buffer };
 }
 
+/** Does not follow redirects — used to assert the /view presigned-or-stream seam. */
+async function apiRawNoRedirect(method, pathStr, { access } = {}) {
+  const headers = {};
+  if (access) headers.Authorization = "Bearer " + access;
+  const res = await fetch(BASE + pathStr, { method, headers, redirect: "manual" });
+  return { status: res.status, headers: res.headers };
+}
+
 async function apiUpload(pathStr, { access, fields = {}, file } = {}) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
@@ -184,7 +192,19 @@ const PNG_BYTES_2 = Buffer.concat([
       !!docA &&
         docA.storageKey === undefined &&
         docA.driveFileId === undefined &&
-        docA.checksum === undefined,
+        docA.checksum === undefined &&
+        docA.bucketName === undefined &&
+        docA.r2Key === undefined,
+    );
+    ok(
+      "3b. public metadata aliases present (name/category/date/status/extension)",
+      !!docA &&
+        docA.documentName === "EmpA private note" &&
+        docA.documentCategory === "Other" &&
+        docA.uploadDate === docA.createdAt &&
+        (docA.status === "active" || docA.status === undefined) &&
+        docA.isDeleted === false &&
+        docA.fileExtension === "pdf",
     );
 
     // ---- download: owner / IDOR / disposition ----------------------------
@@ -235,6 +255,24 @@ const PNG_BYTES_2 = Buffer.concat([
       dlForeignSlipPdf.status === 403,
     );
 
+    // ---- /view seam -------------------------------------------------------
+    // The local provider has no public URL, so /view authorises and redirects
+    // to the authenticated download endpoint (no bytes leak to anonymous users).
+    const viewA = await apiRawNoRedirect("GET", `/api/documents/${docA._id}/view`, {
+      access: empA.access,
+    });
+    ok(
+      "7e. owner /view → 302 to the authenticated download endpoint",
+      viewA.status === 302 &&
+        /\/download$/.test(viewA.headers.get("location") || ""),
+    );
+    const viewB = await apiRawNoRedirect("GET", `/api/documents/${docA._id}/view`, {
+      access: empB.access,
+    });
+    ok("7f. cross-employee /view → 403 (IDOR blocked)", viewB.status === 403);
+    const viewAnon = await apiRawNoRedirect("GET", `/api/documents/${docA._id}/view`);
+    ok("7g. unauthenticated /view → 401", viewAnon.status === 401);
+
     const listA = await apiJson("GET", "/api/documents", { access: empA.access });
     const listB0 = await apiJson("GET", "/api/documents", { access: empB.access });
     ok(
@@ -281,6 +319,14 @@ const PNG_BYTES_2 = Buffer.concat([
       file: { buffer: PDF_BYTES_2, mime: "application/x-msdownload", name: "evil.exe" },
     });
     ok("15. disallowed file type → 400", badMime.status === 400);
+    const badExt = await apiUpload("/api/documents", {
+      access: empA.access,
+      file: { buffer: PNG_BYTES, mime: "image/png", name: "payload.exe" },
+    });
+    ok(
+      "15b. filename extension does not match MIME type → 400",
+      badExt.status === 400,
+    );
     const mismatch = await apiUpload("/api/documents", {
       access: empA.access,
       file: {
@@ -533,6 +579,18 @@ const PNG_BYTES_2 = Buffer.concat([
       { access: hr.access },
     );
     ok("47. HR verifies employee-document → 200", edVerifyHr.status === 200);
+    const edVerified = await apiJson(
+      "GET",
+      `/api/employee-documents?employeeId=${A.emp._id}&verified=true`,
+      { access: empA.access },
+    );
+    ok(
+      "47b. verified flag persists and filters correctly (isVerified alias)",
+      edVerified.status === 200 &&
+        edVerified.body.documents.some(
+          (d) => d._id === edUp.body.document._id && d.isVerified === true,
+        ),
+    );
 
     const edUp2 = await apiUpload("/api/employee-documents", {
       access: empA.access,

@@ -529,6 +529,10 @@ export interface DocumentRecord {
   uploadStatus?: 'active' | 'missing' | 'deleted';
   /** Public reference (DOC-YYYY-NNNNNN) — download by reference instead of by record id. */
   referenceId?: string;
+  /** Optional free-text description captured at upload. */
+  description?: string;
+  /** Lower-case extension without the dot (pdf, docx …). */
+  fileExtension?: string;
 }
 
 export interface Announcement {

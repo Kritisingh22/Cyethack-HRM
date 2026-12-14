@@ -208,10 +208,14 @@ export interface OfficialUploadInput {
   title?: string;
   /** server category, e.g. 'Company Document' */
   category: string;
+  /** optional free-text description stored with the metadata */
+  description?: string;
   /** employeeId as shown in the UI — translated to the server's id. Omit for self. */
   ownerEmployeeId?: string | null;
   /** 'all' = visible to every employee (HR/Admin); others are forced private */
   visibility?: 'private' | 'hr' | 'all';
+  /** Optional real byte-level progress callback (0–100). */
+  onProgress?: (percent: number) => void;
 }
 
 /** Upload one document to the server's file service (authenticated). */
@@ -220,15 +224,22 @@ export async function officialUploadDocument(input: OfficialUploadInput): Promis
   fd.append('file', input.file);
   fd.append('title', (input.title || input.file.name).slice(0, 200));
   fd.append('category', input.category);
+  if (input.description) fd.append('description', input.description.slice(0, 1000));
   if (input.ownerEmployeeId) fd.append('owner', requireEmployeeObjId(input.ownerEmployeeId));
   if (input.visibility) fd.append('visibility', input.visibility);
-  await apiUpload('POST', '/api/documents', fd);
+  await apiUpload('POST', '/api/documents', fd, input.onProgress);
   await refetchKeys(['documents']);
 }
 
 /** Mark one register document verified (HR/Admin — enforced server-side). */
 export async function officialVerifyDocument(id: string): Promise<void> {
   await apiSend('PUT', `/api/documents/${encodeURIComponent(id)}/verify`);
+  await refetchKeys(['documents']);
+}
+
+/** Archive/delete one register document (HR/Admin — enforced server-side). */
+export async function officialDeleteDocument(id: string): Promise<void> {
+  await apiSend('DELETE', `/api/documents/${encodeURIComponent(id)}`);
   await refetchKeys(['documents']);
 }
 

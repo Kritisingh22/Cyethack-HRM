@@ -10,6 +10,7 @@ const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
 const { teamEmployeeIds } = require('../utils/teamScope');
 const { contentDisposition } = require('../utils/contentDisposition');
+const { bytesMatchDeclared, extensionOf } = require('../middleware/upload');
 const cfg = require('../config/env');
 
 // Categories kept even after "deletion" (archived metadata, bytes retained).
@@ -95,7 +96,7 @@ exports.list = catchAsync(async (req, res) => {
   }
 
   if (req.query.category) filter.category = req.query.category;
-  if (req.query.verified !== undefined) filter.isVerified = req.query.verified === 'true';
+  if (req.query.verified !== undefined) filter.verified = req.query.verified === 'true';
 
   const page = Math.max(1, parseInt(req.query.page) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
@@ -113,6 +114,14 @@ exports.list = catchAsync(async (req, res) => {
   ]);
 
   res.json({ documents, total, page, pages: Math.ceil(total / limit) });
+});
+
+/* GET /api/employee-documents/my — the caller's own personal documents. */
+exports.my = catchAsync(async (req, res, next) => {
+  const me = await myEmployee(req.user);
+  if (!me) return res.json({ documents: [], total: 0, page: 1, pages: 0 });
+  req.query.employeeId = String(me._id);
+  return exports.list(req, res, next);
 });
 
 exports.getOne = catchAsync(async (req, res) => {
@@ -136,10 +145,21 @@ exports.upload = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to upload documents.');
   }
 
-  const { employeeId, type, category, visibility } = req.body;
+  let { employeeId } = req.body;
+  const { type, category, visibility } = req.body;
   const file = req.file;
 
   if (!file) throw ApiError.badRequest('No file uploaded.');
+  if (!bytesMatchDeclared(file.mimetype, file.buffer)) {
+    throw ApiError.badRequest('The file content does not match its declared type.');
+  }
+
+  // Self-service uploads may omit employeeId — derive the caller's own record
+  // server-side rather than trusting the client.
+  if (!employeeId) {
+    const self = await myEmployee(req.user);
+    if (self) employeeId = String(self._id);
+  }
   if (!employeeId) throw ApiError.badRequest('employeeId is required.');
 
   const employee = await Employee.findById(employeeId);
@@ -189,7 +209,7 @@ exports.upload = catchAsync(async (req, res) => {
   try {
     document = await Document.create({
       _id: docId,
-      title: file.originalname,
+      title: (req.body.title || file.originalname).slice(0, 200),
       employee: employeeId,
       owner: employeeId,
       scope: 'personal',
@@ -203,6 +223,9 @@ exports.upload = catchAsync(async (req, res) => {
       retention: RETAIN_CATEGORIES.has(docCategory) ? 'retain' : 'standard',
       originalName: file.originalname,
       mimeType: file.mimetype,
+      fileExtension: extensionOf(file.originalname) || undefined,
+      bucketName: put.provider === 'cloudflare-r2' ? cfg.R2_BUCKET_NAME : undefined,
+      description: String(req.body.description || '').slice(0, 1000) || undefined,
       size: put.size,
       uploadedBy: req.user._id,
       uploaderRole: req.user.role,
@@ -281,8 +304,8 @@ exports.update = catchAsync(async (req, res) => {
   if (req.body.category !== undefined) document.category = req.body.category;
   if (req.body.visibility !== undefined) document.visibility = req.body.visibility;
   if (req.body.isVerified !== undefined) {
-    document.isVerified = req.body.isVerified;
-    if (req.body.isVerified) {
+    document.verified = Boolean(req.body.isVerified);
+    if (document.verified) {
       document.verifiedBy = req.user._id;
       document.verifiedAt = new Date();
     } else {
@@ -317,7 +340,7 @@ exports.verify = catchAsync(async (req, res) => {
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
   if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
 
-  document.isVerified = true;
+  document.verified = true;
   document.verifiedBy = req.user._id;
   document.verifiedAt = new Date();
   await document.save();
@@ -382,6 +405,50 @@ exports.getSignedUrl = catchAsync(async (req, res) => {
   if (provider !== 'cloudflare-r2') {
     throw ApiError.forbidden('This document is stored with a legacy provider and cannot be accessed.');
   }
-  const url = await getSignedDownloadUrl({ key: document.storageKey });
-  return res.json({ url, provider: 'cloudflare-r2', expiresIn: cfg.R2_SIGNED_URL_EXPIRY || 300 });
+  const disposition = req.query.inline === '1' || req.query.disposition === 'inline'
+    ? 'inline'
+    : 'attachment';
+  const url = await getSignedDownloadUrl({
+    key: document.storageKey,
+    disposition,
+    filename: document.originalName,
+    contentType: document.mimeType || 'application/octet-stream',
+  });
+  return res.json({
+    url,
+    provider: 'cloudflare-r2',
+    expiresIn: cfg.R2_SIGNED_URL_EXPIRY || 300,
+    mimeType: document.mimeType,
+    filename: document.originalName,
+  });
+});
+
+/* GET /api/employee-documents/:id/view — short-lived inline preview URL. */
+exports.view = catchAsync(async (req, res) => {
+  const document = await Document.findById(req.params.id);
+  if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
+  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+
+  if (!(await canAccessDocument(req.user, document))) {
+    throw ApiError.forbidden('You do not have permission to view this document.');
+  }
+
+  const provider = document.storageProvider || 'cloudflare-r2';
+  if (provider !== 'cloudflare-r2') {
+    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(document._id))}/download?inline=1`);
+  }
+
+  const url = await getSignedDownloadUrl({
+    key: document.storageKey,
+    disposition: 'inline',
+    filename: document.originalName,
+    contentType: document.mimeType || 'application/octet-stream',
+  });
+  return res.json({
+    url,
+    provider: 'cloudflare-r2',
+    expiresIn: cfg.R2_SIGNED_URL_EXPIRY || 300,
+    mimeType: document.mimeType,
+    filename: document.originalName,
+  });
 });

@@ -132,6 +132,31 @@ function parseOrigin(name, raw, options) {
   return url.origin;
 }
 
+/* Cloudflare R2 S3 endpoints are account-scoped:
+ *   https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+ * Some dashboards/hand-offs show the bucket appended:
+ *   https://<ACCOUNT_ID>.r2.cloudflarestorage.com/<BUCKET>
+ * The AWS SDK appends the bucket itself, so a single trailing bucket segment
+ * is accepted for convenience and normalised away (it must not be duplicated).
+ */
+function parseStorageEndpoint(name, raw, options) {
+  const url = parseUrl(name, raw, options);
+  if (url.search || url.hash) {
+    throw new Error(`${name} must not contain a query string or fragment.`);
+  }
+  // The *.r2.dev hostname is Cloudflare's public development URL, not an
+  // S3-compatible endpoint. Pointing the SDK at it would make the bucket
+  // effectively public (or simply fail) — reject it explicitly.
+  if (/\.r2\.dev$/i.test(url.hostname)) {
+    throw new Error(`${name} must be the S3 API endpoint (https://<ACCOUNT_ID>.r2.cloudflarestorage.com), not the public r2.dev URL.`);
+  }
+  const segments = url.pathname.split('/').filter(Boolean);
+  if (segments.length > 1) {
+    throw new Error(`${name} must be the account S3 endpoint (an optional single bucket path is allowed).`);
+  }
+  return url.origin;
+}
+
 function parseCorsOrigins(raw, options) {
   const configured = String(raw || '').trim();
   if (!configured) return [];
@@ -233,7 +258,7 @@ function validateProductionEnvironment() {
     };
     validateUrl('RENDER_EXTERNAL_URL', value('RENDER_EXTERNAL_URL', ''), parseOrigin);
     validateUrl('COMPANY_WEBSITE', value('COMPANY_WEBSITE', ''), parseUrl);
-    validateUrl('R2_ENDPOINT', value('R2_ENDPOINT', ''), parseOrigin);
+    validateUrl('R2_ENDPOINT', value('R2_ENDPOINT', ''), parseStorageEndpoint);
     const corsOrigins = value('CORS_ORIGINS', '');
     if (corsOrigins) {
       try {
@@ -463,7 +488,7 @@ if (isProd && (DEMO_MODE || FORCE_SEED)) {
 }
 const R2_ENDPOINT_SETTING = value('R2_ENDPOINT', '');
 const R2_ENDPOINT = R2_ENDPOINT_SETTING
-  ? parseOrigin('R2_ENDPOINT', R2_ENDPOINT_SETTING, urlOptions)
+  ? parseStorageEndpoint('R2_ENDPOINT', R2_ENDPOINT_SETTING, urlOptions)
   : '';
 
 module.exports = {
