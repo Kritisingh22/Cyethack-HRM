@@ -33,6 +33,7 @@ const { bytesMatchDeclared, extensionOf } = require("../middleware/upload");
 const { contentDisposition } = require("../utils/contentDisposition");
 const { teamEmployeeIds } = require("../utils/teamScope");
 const cfg = require("../config/env");
+const redactSensitive = require("../utils/redactSensitive");
 
 const SEES_ALL = ["ADMIN", "SUPER_ADMIN"];
 const CATEGORIES = Document.schema.path("category").enumValues;
@@ -306,7 +307,21 @@ exports.upload = catchAsync(async (req, res) => {
     try {
       await removeObject({ provider: put.provider, key: put.key });
     } catch (cleanupErr) {
-      console.error("[documents] orphan cleanup failed for", put.driveFileId || put.key, cleanupErr.message);
+      console.error(JSON.stringify({
+        level: "error",
+        event: "document.upload.compensation_failed",
+        requestId: req.requestId || undefined,
+        endpoint: String(req.originalUrl || req.path).split("?")[0],
+        userId: req.user && req.user._id ? String(req.user._id) : undefined,
+        userRole: req.user && req.user.role ? req.user.role : undefined,
+        fileName: req.file.originalname,
+        fileSize: req.file.size,
+        storageProvider: put.provider,
+        errorName: cleanupErr.name || "Error",
+        errorCode: typeof cleanupErr.code === "string" ? cleanupErr.code : undefined,
+        errorMessage: redactSensitive(cleanupErr.message),
+        stack: redactSensitive(cleanupErr.stack),
+      }));
       logAudit(req, {
         action: "document.upload.orphan",
         targetType: "Document",

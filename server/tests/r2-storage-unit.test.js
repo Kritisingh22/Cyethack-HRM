@@ -51,6 +51,27 @@ async function main() {
   assert.match(url, /^https:\/\/[^?]+\?/);
   assert.match(url, /X-Amz-Signature=/);
 
+  const uploadUrl = await r2.getSignedUploadUrl({
+    key,
+    contentType: 'text/plain',
+    originalName: 'probe.txt',
+  });
+  assert.match(uploadUrl, /X-Amz-Signature=/);
+
+  const commands = [];
+  r2.__test.setClient({
+    async send(command) {
+      commands.push(command);
+      if (command.constructor.name === 'HeadObjectCommand') return { ContentLength: 99 };
+      return {};
+    },
+  });
+  await assert.rejects(
+    r2.putObject({ key, buffer: Buffer.from('small'), contentType: 'text/plain' }),
+    /stored size does not match/,
+  );
+  assert.equal(commands.some((command) => command.constructor.name === 'DeleteObjectCommand'), true);
+
   r2.__test.resetClient();
   console.log('R2 storage unit tests passed.');
 }

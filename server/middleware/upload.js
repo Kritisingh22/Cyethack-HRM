@@ -112,6 +112,10 @@ function createUploader({ maxMb = cfg.UPLOAD_MAX_MB, allowed = ALLOWED } = {}) {
     storage: multer.memoryStorage(),
     limits: { fileSize: Math.max(1, maxMb) * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
+      req.uploadContext = {
+        originalName: path.basename(String(file.originalname || '')).slice(0, 255),
+        mimeType: file.mimetype,
+      };
       if (!allowed.has(file.mimetype)) {
         return cb(new ApiError(400, `Unsupported file type: ${file.mimetype}.`));
       }

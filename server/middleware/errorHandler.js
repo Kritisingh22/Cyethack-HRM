@@ -2,6 +2,17 @@
  * errors, or internal details to clients. Logs the real error server-side. */
 const cfg = require('../config/env');
 const ApiError = require('../utils/ApiError');
+const path = require('path');
+const redactSensitive = require('../utils/redactSensitive');
+
+function requestFile(req) {
+  const file = req.file || req.uploadContext || {};
+  return {
+    name: path.basename(String(file.originalname || file.originalName || '')).slice(0, 255) || undefined,
+    size: Number.isFinite(file.size) ? file.size : undefined,
+    mimeType: file.mimetype || file.mimeType || undefined,
+  };
+}
 
 function duplicateField(err) {
   const keys = Object.keys(err.keyPattern || err.keyValue || {});
@@ -61,21 +72,34 @@ function errorHandler(err, req, res, next) {
     return;
   }
 
-  if (status >= 500) {
-    // eslint-disable-next-line no-console
-    console.error('[error]', {
-      name: err.name || 'Error',
-      code: typeof err.code === 'string' && /^[A-Z0-9_]+$/.test(err.code) ? err.code : undefined,
-      status,
+  const isDocumentUpload = req.method === 'POST' && /\/documents\/?$/.test(req.path);
+  const isUploadValidationError = isDocumentUpload && req.uploadContext && [400, 413].includes(status);
+  if (status >= 500 || isUploadValidationError || err.name === 'MulterError') {
+    const file = requestFile(req);
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'http.request.failed',
+      requestId: req.requestId || undefined,
       method: req.method,
-      path: req.path,
-    });
+      endpoint: req.path,
+      status,
+      userId: req.user && req.user._id ? String(req.user._id) : undefined,
+      userRole: req.user && req.user.role ? req.user.role : undefined,
+      fileName: file.name,
+      fileSize: file.size,
+      fileMimeType: file.mimeType,
+      errorName: err.name || 'Error',
+      errorCode: typeof err.code === 'string' && /^[A-Z0-9_]+$/.test(err.code) ? err.code : undefined,
+      errorMessage: redactSensitive(err.message),
+      stack: redactSensitive(err.stack),
+    }));
     if (cfg.isProd) message = 'Something went wrong. Please try again later.';
   }
 
   res.status(status).json({
     message,
     error: message,
+    ...(req.requestId && status >= 500 ? { requestId: req.requestId } : {}),
     ...(err.field ? { field: err.field } : {}),
     ...(details ? { details } : {}),
   });

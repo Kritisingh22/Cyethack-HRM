@@ -489,6 +489,10 @@ const R2_ACCOUNT_ID = value('R2_ACCOUNT_ID', '');
 if (R2_ACCOUNT_ID && !/^[a-f0-9]{32}$/i.test(R2_ACCOUNT_ID)) {
   throw new Error('R2_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID.');
 }
+const R2_BUCKET_NAME = value('R2_BUCKET_NAME', '');
+if (R2_BUCKET_NAME && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(R2_BUCKET_NAME)) {
+  throw new Error('R2_BUCKET_NAME must be a valid lowercase Cloudflare R2 bucket name.');
+}
 const R2_ENDPOINT = R2_ACCOUNT_ID
   ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
   : '';
@@ -563,7 +567,7 @@ module.exports = {
   R2_ACCOUNT_ID,
   R2_ACCESS_KEY_ID: value('R2_ACCESS_KEY_ID', ''),
   R2_SECRET_ACCESS_KEY: value('R2_SECRET_ACCESS_KEY', ''),
-  R2_BUCKET_NAME: value('R2_BUCKET_NAME', ''),
+  R2_BUCKET_NAME,
   R2_ENDPOINT,
   R2_PUBLIC_DEVELOPMENT_URL,
   R2_REGION: value('R2_REGION', 'auto'),

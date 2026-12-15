@@ -31,6 +31,7 @@ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const cfg = require('../config/env');
 const ApiError = require('../utils/ApiError');
 const { contentDisposition } = require('../utils/contentDisposition');
+const redactSensitive = require('../utils/redactSensitive');
 
 /* ---------------- client (lazy singleton) ---------------- */
 
@@ -70,6 +71,15 @@ function r2Configured() {
       cfg.R2_SECRET_ACCESS_KEY &&
       cfg.R2_BUCKET_NAME &&
       cfg.R2_ENDPOINT,
+  );
+}
+
+function isNotFound(error) {
+  return Boolean(
+    error &&
+    (error.name === 'NotFound' ||
+      error.name === 'NoSuchKey' ||
+      (error.$metadata && error.$metadata.httpStatusCode === 404)),
   );
 }
 
@@ -129,8 +139,10 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   const checksum = sha256(buffer);
   const safe = safeKey(key);
 
-  await withRetry(() => client().send(
-    new PutObjectCommand({
+  let uploadAttempted = false;
+  try {
+    uploadAttempted = true;
+    await withRetry(() => client().send(new PutObjectCommand({
       Bucket: cfg.R2_BUCKET_NAME,
       Key: safe,
       Body: buffer,
@@ -139,8 +151,32 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
         originalname: String(originalName || ''),
         ...(appProperties ? Object.fromEntries(Object.entries(appProperties).map(([k, v]) => [k, String(v)])) : {}),
       },
-    }),
-  ));
+    })));
+    const metadata = await withRetry(() => client().send(
+      new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
+    ));
+    if (metadata.ContentLength !== buffer.length) {
+      throw new Error('R2 object verification failed: stored size does not match uploaded size.');
+    }
+  } catch (error) {
+    if (uploadAttempted) {
+      try {
+        await withRetry(() => client().send(
+          new DeleteObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
+        ));
+      } catch (cleanupError) {
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'r2.upload.compensation_failed',
+          errorName: cleanupError.name || 'Error',
+          errorCode: typeof cleanupError.code === 'string' ? cleanupError.code : undefined,
+          errorMessage: redactSensitive(cleanupError.message),
+          stack: redactSensitive(cleanupError.stack),
+        }));
+      }
+    }
+    throw error;
+  }
 
   return {
     provider: 'cloudflare-r2',
@@ -164,7 +200,7 @@ async function getObjectStream({ provider, key }) {
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
     ));
   } catch (e) {
-    if (e && e.name === 'NotFound') throw ApiError.notFound('File is missing in storage.');
+    if (isNotFound(e)) throw ApiError.notFound('File is missing in storage.');
     throw e;
   }
 
@@ -184,7 +220,7 @@ async function objectExists({ provider, key }) {
     ));
     return true;
   } catch (e) {
-    if (e && e.name === 'NotFound') return false;
+    if (isNotFound(e)) return false;
     throw e;
   }
 }
@@ -200,7 +236,7 @@ async function removeObject({ provider, key }) {
     ));
     return { removed: true, mode: 'deleted' };
   } catch (e) {
-    if (e && e.name === 'NotFound') return { removed: false, mode: 'absent' };
+    if (isNotFound(e)) return { removed: false, mode: 'absent' };
     throw e;
   }
 }
@@ -257,7 +293,7 @@ async function getObjectMetadata({ provider, key }) {
       metadata: result.Metadata || {},
     };
   } catch (error) {
-    if (error && (error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404)) {
+    if (isNotFound(error)) {
       throw ApiError.notFound('File is missing in storage.');
     }
     throw error;

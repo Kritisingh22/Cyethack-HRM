@@ -2,6 +2,7 @@
  * Exporting the app this way lets the test suite mount it against an in-memory
  * MongoDB. */
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const compression = require('compression');
 const helmet = require('helmet');
@@ -17,6 +18,11 @@ const { apiLimiter } = require('./middleware/rateLimiter');
 const app = express();
 app.set('trust proxy', cfg.TRUST_PROXY);
 app.disable('x-powered-by');
+app.use((req, res, next) => {
+  req.requestId = crypto.randomUUID();
+  res.setHeader('X-Request-ID', req.requestId);
+  next();
+});
 
 // ---- Resolve frontend dist directory ----
 // This path is derived from config/env.js, so it remains correct in the
