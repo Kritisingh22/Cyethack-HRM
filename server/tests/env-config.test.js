@@ -45,6 +45,7 @@ function loadConfig(overrides = {}, removed = []) {
       'JWT_SECRETS_DISTINCT: c.JWT_SECRET !== c.JWT_REFRESH_SECRET,',
       'DOCUMENT_STORAGE: c.DOCUMENT_STORAGE,',
       'R2_ENDPOINT: c.R2_ENDPOINT,',
+      'R2_PUBLIC_DEVELOPMENT_URL: c.R2_PUBLIC_DEVELOPMENT_URL,',
       'R2_BUCKET_NAME: c.R2_BUCKET_NAME,',
       'R2_SIGNED_URL_EXPIRY: c.R2_SIGNED_URL_EXPIRY',
       '}));',
@@ -282,7 +283,7 @@ const renderDevelopment = loadConfig({
 assert.notEqual(renderDevelopment.status, 0);
 assert.match(renderDevelopment.stderr, /Render deployments require NODE_ENV=production/);
 
-/* ---- Cloudflare R2 endpoint normalisation ------------------------------- */
+/* ---- Cloudflare R2 endpoint derivation --------------------------------- */
 const R2_ENV = {
   DOCUMENT_STORAGE: 'cloudflare-r2',
   MONGODB_URI: 'mongodb://127.0.0.1:27017/cyethack_hr',
@@ -294,11 +295,7 @@ const R2_ENV = {
   R2_BUCKET_NAME: 'cyethackhrstorage',
   R2_SIGNED_URL_EXPIRY: '300',
 };
-const r2WithBucketPath = parsed(loadConfig({
-  ...R2_ENV,
-  // Dashboard form with the bucket appended — normalised to the account origin.
-  R2_ENDPOINT: 'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com/cyethackhrstorage',
-}));
+const r2WithBucketPath = parsed(loadConfig({ ...R2_ENV }));
 assert.equal(
   r2WithBucketPath.R2_ENDPOINT,
   'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com',
@@ -306,38 +303,13 @@ assert.equal(
 assert.equal(r2WithBucketPath.R2_BUCKET_NAME, 'cyethackhrstorage');
 assert.equal(r2WithBucketPath.R2_SIGNED_URL_EXPIRY, 300);
 
-const r2WithOrigin = parsed(loadConfig({
+const r2PublicDevUrl = parsed(loadConfig({
   ...R2_ENV,
-  R2_ENDPOINT: 'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com/',
+  R2_PUBLIC_DEVELOPMENT_URL: 'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
 }));
 assert.equal(
-  r2WithOrigin.R2_ENDPOINT,
-  'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com',
+  r2PublicDevUrl.R2_PUBLIC_DEVELOPMENT_URL,
+  'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
 );
-
-const r2TooDeep = loadConfig({
-  ...R2_ENV,
-  R2_ENDPOINT: 'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com/cyethackhrstorage/extra',
-});
-assert.notEqual(r2TooDeep.status, 0);
-assert.match(r2TooDeep.stderr, /R2_ENDPOINT must be the account S3 endpoint/);
-
-const r2PublicDevUrl = loadConfig({
-  ...R2_ENV,
-  R2_ENDPOINT: 'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
-});
-assert.notEqual(r2PublicDevUrl.status, 0);
-assert.match(r2PublicDevUrl.stderr, /not the public r2\.dev URL/);
-
-const r2InsecureProd = loadConfig({
-  NODE_ENV: 'production',
-  MONGODB_URI: ATLAS_URI,
-  JWT_SECRET: ACCESS_SECRET,
-  JWT_REFRESH_SECRET: REFRESH_SECRET,
-  EMAIL_ENABLED: 'false',
-  ...R2_ENV,
-  R2_ENDPOINT: 'http://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com',
-});
-assert.notEqual(r2InsecureProd.status, 0);
 
 console.log('Environment configuration tests passed.');

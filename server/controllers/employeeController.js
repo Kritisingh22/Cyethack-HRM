@@ -28,7 +28,7 @@ const {
 } = require("../utils/employeeIdGenerator");
 const { hashToken, ttlToMs } = require("../utils/tokens");
 const RefreshToken = require("../models/RefreshToken");
-const { putObject } = require("../services/storage");
+const { putObject, createObjectKey } = require("../services/storage");
 const { PDFDocument, rgb, StandardFonts } = require('pdf-lib');
 const HR_ACCESS = ["HR", "ADMIN", "SUPER_ADMIN"];
 const canCreateEmployees = (role) => userHasPermission({ role, permissions: [] }, 'employees:write') || userHasPermission({ role, permissions: [] }, 'employees:update');
@@ -1431,7 +1431,7 @@ async function buildOfferLetterPdf(emp, user, creator) {
 async function generateAndStoreOfferLetter(emp, user, creator) {
   const pdfBuffer = await buildOfferLetterPdf(emp, user, creator);
   const originalName = `Offer Letter - ${emp.employeeId}.pdf`;
-  const storageKey = `offer-letters/${emp.employeeId}/${Date.now()}.pdf`;
+  const storageKey = createObjectKey(`hrm/employees/${emp.employeeId}`);
 
   const stored = await putObject({
     key: storageKey,

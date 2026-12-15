@@ -35,6 +35,33 @@ const { contentDisposition } = require('../utils/contentDisposition');
 /* ---------------- client (lazy singleton) ---------------- */
 
 let s3Client = null;
+const RETRYABLE_NAMES = new Set([
+  'TimeoutError',
+  'NetworkingError',
+  'RequestTimeout',
+  'RequestTimeoutException',
+  'ThrottlingException',
+  'SlowDown',
+]);
+
+function isRetryable(error) {
+  const status = Number(error && error.$metadata && error.$metadata.httpStatusCode);
+  return RETRYABLE_NAMES.has(error && error.name) || status === 429 || status >= 500;
+}
+
+async function withRetry(operation, attempts = 3) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts || !isRetryable(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 * (2 ** (attempt - 1))));
+    }
+  }
+  throw lastError;
+}
 
 function r2Configured() {
   return Boolean(
@@ -72,7 +99,16 @@ function client() {
 
 /** Prevent path traversal: keep only basename-safe segments. */
 function safeKey(fileKey) {
-  return String(fileKey).replace(/[^a-zA-Z0-9._/-]/g, '_').replace(/\.\./g, '');
+  const key = String(fileKey || '').replace(/\\/g, '/');
+  if (!key || key.includes('\0') || key.split('/').includes('..')) {
+    throw new ApiError(400, 'Invalid storage key.');
+  }
+  return key.split('/').filter(Boolean).join('/').replace(/[^a-zA-Z0-9._/-]/g, '_');
+}
+
+function createObjectKey(prefix) {
+  const cleanPrefix = safeKey(String(prefix || 'hrm').replace(/\/+$/, ''));
+  return `${cleanPrefix}/${crypto.randomUUID()}`;
 }
 
 /** SHA-256 of a buffer. */
@@ -93,7 +129,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   const checksum = sha256(buffer);
   const safe = safeKey(key);
 
-  await client().send(
+  await withRetry(() => client().send(
     new PutObjectCommand({
       Bucket: cfg.R2_BUCKET_NAME,
       Key: safe,
@@ -104,7 +140,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
         ...(appProperties ? Object.fromEntries(Object.entries(appProperties).map(([k, v]) => [k, String(v)])) : {}),
       },
     }),
-  );
+  ));
 
   return {
     provider: 'cloudflare-r2',
@@ -124,17 +160,17 @@ async function getObjectStream({ provider, key }) {
 
   // Verify existence first so we can return a clean 404.
   try {
-    await client().send(
+    await withRetry(() => client().send(
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
-    );
+    ));
   } catch (e) {
     if (e && e.name === 'NotFound') throw ApiError.notFound('File is missing in storage.');
     throw e;
   }
 
-  const res = await client().send(
+  const res = await withRetry(() => client().send(
     new GetObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
-  );
+  ));
   return { stream: res.Body };
 }
 
@@ -143,9 +179,9 @@ async function objectExists({ provider, key }) {
   if (provider !== 'cloudflare-r2') return false;
   if (!r2Configured()) return false;
   try {
-    await client().send(
+    await withRetry(() => client().send(
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safeKey(key) }),
-    );
+    ));
     return true;
   } catch (e) {
     if (e && e.name === 'NotFound') return false;
@@ -159,9 +195,9 @@ async function removeObject({ provider, key }) {
   if (!r2Configured()) return { removed: false, mode: 'absent' };
 
   try {
-    await client().send(
+    await withRetry(() => client().send(
       new DeleteObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safeKey(key) }),
-    );
+    ));
     return { removed: true, mode: 'deleted' };
   } catch (e) {
     if (e && e.name === 'NotFound') return { removed: false, mode: 'absent' };
@@ -207,12 +243,68 @@ async function getSignedDownloadUrl({
   return getSignedUrl(client(), command, { expiresIn: expiry });
 }
 
+async function getObjectMetadata({ provider, key }) {
+  if (provider !== 'cloudflare-r2') throw new ApiError(400, 'Unsupported storage provider.');
+  if (!r2Configured()) throw new ApiError(503, 'Document storage is not configured on the server.');
+  try {
+    const result = await withRetry(() => client().send(
+      new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safeKey(key) }),
+    ));
+    return {
+      size: result.ContentLength,
+      contentType: result.ContentType,
+      checksum: result.ChecksumSHA256 || null,
+      metadata: result.Metadata || {},
+    };
+  } catch (error) {
+    if (error && (error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404)) {
+      throw ApiError.notFound('File is missing in storage.');
+    }
+    throw error;
+  }
+}
+
+async function getSignedUploadUrl({
+  key,
+  contentType = 'application/octet-stream',
+  expiresIn,
+  originalName,
+  appProperties,
+} = {}) {
+  if (!r2Configured()) throw new ApiError(503, 'Document storage is not configured on the server.');
+  const safe = safeKey(key);
+  const metadata = {
+    originalname: String(originalName || ''),
+    ...(appProperties ? Object.fromEntries(Object.entries(appProperties).map(([k, v]) => [k, String(v)])) : {}),
+  };
+  const command = new PutObjectCommand({
+    Bucket: cfg.R2_BUCKET_NAME,
+    Key: safe,
+    ContentType: contentType,
+    Metadata: metadata,
+  });
+  return getSignedUrl(client(), command, {
+    expiresIn: expiresIn || cfg.R2_SIGNED_URL_EXPIRY,
+  });
+}
+
 module.exports = {
   r2Configured,
+  createObjectKey,
   putObject,
   getObjectStream,
   objectExists,
   removeObject,
   getSignedDownloadUrl,
+  getSignedUploadUrl,
+  getObjectMetadata,
   safeKey,
+  __test: {
+    setClient(fake) {
+      s3Client = fake;
+    },
+    resetClient() {
+      s3Client = null;
+    },
+  },
 };

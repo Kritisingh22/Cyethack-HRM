@@ -14,7 +14,7 @@
 const mongoose = require('mongoose');
 const crypto = require('crypto');
 const { buildPayslipPdf, payslipFilename } = require('./payslipPdf');
-const { putObject, getObjectStream } = require('./storage');
+const { putObject, createObjectKey, getObjectStream } = require('./storage');
 const Document = require('../models/Document');
 const Payroll = require('../models/Payroll');
 const SalaryStructure = require('../models/SalaryStructure');
@@ -168,7 +168,7 @@ async function archivePayslip(payrollId, userId, userRole, options = {}) {
   const { bytes, filename, slip } = await generatePayslipBytes(payrollId);
   const checksum = crypto.createHash('sha256').update(bytes).digest('hex');
   const employeeId = slip.employee._id;
-  const storageKey = `payslips/${slip.employee.employeeId}/${filename}`;
+  const storageKey = createObjectKey(`hrm/payslips/${slip.employee.employeeId}`);
 
   // Check for existing archive
   const existingDoc = await findExistingArchive(payrollId);
@@ -274,7 +274,7 @@ async function retryR2Upload(payrollId, userId, userRole) {
 
   const slip = await getPayslipWithDetails(payrollId);
   const filename = require('./payslipPdf').payslipFilename(slip.employee.employeeId, slip.period);
-  const storageKey = `payslips/${slip.employee.employeeId}/${filename}`;
+  const storageKey = createObjectKey(`hrm/payslips/${slip.employee.employeeId}`);
 
   // Get file from storage
   const { stream } = await getObjectStream({ provider: doc.storageProvider, key: doc.storageKey });

@@ -8,7 +8,7 @@ const Leave = require('../models/Leave');
 const WorkCalendarPolicy = require('../models/WorkCalendarPolicy');
 const cfg = require('../config/env');
 const { buildPayslipPdf, payslipFilename, maskAccount } = require('../services/payslipPdf');
-const { putObject, removeObject } = require('../services/storage');
+const { putObject, createObjectKey, removeObject } = require('../services/storage');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
@@ -651,7 +651,7 @@ async function archivePayslipFor(req, slip) {
   const buffer = Buffer.from(bytes);
   const docId = new mongoose.Types.ObjectId();
   const put = await putObject({
-    key: `payslips/${slip.employee.employeeId}/${filename}`,
+    key: createObjectKey(`hrm/payslips/${slip.employee.employeeId}`),
     buffer,
     contentType: 'application/pdf',
     originalName: filename,

@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Document = require('../models/Document');
 const Employee = require('../models/Employee');
-const { putObject, getObjectStream, removeObject, getSignedDownloadUrl } = require('../services/storage');
+const { putObject, createObjectKey, getObjectStream, removeObject, getSignedDownloadUrl } = require('../services/storage');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
@@ -196,9 +196,8 @@ exports.upload = catchAsync(async (req, res) => {
   }
 
   const docId = new mongoose.Types.ObjectId();
-  const slug = String(file.originalname || 'document').toLowerCase().replace(/[^a-z0-9.]+/g, '-').slice(-60) || 'document';
   const put = await putObject({
-    key: `documents/${employeeId}/${String(docId)}-${slug}`,
+    key: createObjectKey(`hrm/employees/${String(employeeId)}`),
     buffer,
     contentType: file.mimetype,
     originalName: file.originalname,

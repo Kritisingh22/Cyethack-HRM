@@ -79,9 +79,17 @@ function r2Configured() {
 }
 
 function activeProvider() {
-  if (cfg.DOCUMENT_STORAGE !== 'auto') return cfg.DOCUMENT_STORAGE;
+  if (cfg.DOCUMENT_STORAGE !== 'auto') {
+    if (cfg.DOCUMENT_STORAGE === 'cloudflare-r2' && !r2Configured()) {
+      throw new ApiError(503, 'Document storage is not configured on the server. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.');
+    }
+    return cfg.DOCUMENT_STORAGE;
+  }
   if (r2Configured()) return 'cloudflare-r2';
   if (driveConfigured()) return 'google-drive';
+  if (cfg.isProd) {
+    throw new ApiError(503, 'Document storage is not configured on the server. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.');
+  }
   return 'local';
 }
 
@@ -182,6 +190,19 @@ async function getSignedDownloadUrl({ key, expiresIn, disposition, filename, con
   return r2.getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType });
 }
 
+async function getSignedUploadUrl(options) {
+  return r2.getSignedUploadUrl(options);
+}
+
+async function getObjectMetadata({ provider, key }) {
+  if (provider === 'cloudflare-r2') return r2.getObjectMetadata({ provider, key });
+  throw new ApiError(400, 'Metadata reads are only available for Cloudflare R2 objects.');
+}
+
+function createObjectKey(prefix) {
+  return r2.createObjectKey(prefix);
+}
+
 module.exports = {
   UPLOAD_DIR,
   safeKey,
@@ -193,5 +214,8 @@ module.exports = {
   objectExists,
   removeObject,
   getSignedDownloadUrl,
+  getSignedUploadUrl,
+  getObjectMetadata,
+  createObjectKey,
   __test,
 };

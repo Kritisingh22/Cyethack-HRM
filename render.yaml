@@ -20,5 +20,17 @@ services:
       - key: SETUP_TOKEN
         generateValue: true
         sync: false
+      - key: DOCUMENT_STORAGE
+        value: cloudflare-r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: R2_PUBLIC_DEVELOPMENT_URL
+        sync: false
     healthCheckPath: /api/health
     autoDeploy: true

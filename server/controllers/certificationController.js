@@ -1,7 +1,7 @@
 'use strict';
 const Certification = require('../models/Certification');
 const Employee = require('../models/Employee');
-const { putObject, getObjectStream, removeObject } = require('../services/storage');
+const { putObject, createObjectKey, getObjectStream, removeObject } = require('../services/storage');
 const { contentDisposition } = require('../utils/contentDisposition');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
@@ -209,9 +209,8 @@ exports.uploadCertificateFile = catchAsync(async (req, res) => {
   const file = req.file;
   if (!file) throw ApiError.badRequest('No file uploaded.');
 
-  const slug = String(file.originalname || 'certificate').toLowerCase().replace(/[^a-z0-9.]+/g, '-').slice(-60) || 'certificate';
   const put = await putObject({
-    key: `certifications/${cert.employee}/${Date.now()}-${slug}`,
+    key: createObjectKey(`hrm/employees/${String(cert.employee)}`),
     buffer: file.buffer,
     contentType: file.mimetype,
     originalName: file.originalname,

@@ -1,0 +1,61 @@
+'use strict';
+
+process.env.NODE_ENV = 'test';
+require('./test-env');
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/cyethack_r2_unit_test';
+process.env.R2_ACCOUNT_ID = 'b29a44fdcd4267eddaf9ab05be64a347';
+process.env.R2_ACCESS_KEY_ID = 'test-access';
+process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
+process.env.R2_BUCKET_NAME = 'test-bucket';
+
+const assert = require('node:assert/strict');
+const r2 = require('../services/r2Storage');
+
+async function main() {
+  assert.equal(r2.r2Configured(), true);
+
+  const key = r2.createObjectKey('hrm/employees/test');
+  assert.match(key, /^hrm\/employees\/test\/[0-9a-f-]{36}$/i);
+  assert.throws(() => r2.safeKey('../secret'), /Invalid storage key/);
+
+  const sent = [];
+  r2.__test.setClient({
+    async send(command) {
+      sent.push(command);
+      if (command.constructor.name === 'HeadObjectCommand') return { ContentLength: 4 };
+      if (command.constructor.name === 'GetObjectCommand') return { Body: 'stream' };
+      return {};
+    },
+  });
+
+  const put = await r2.putObject({
+    key,
+    buffer: Buffer.from('test'),
+    contentType: 'text/plain',
+    originalName: 'probe.txt',
+  });
+  assert.equal(put.provider, 'cloudflare-r2');
+  assert.equal(put.size, 4);
+
+  assert.equal(await r2.objectExists({ provider: 'cloudflare-r2', key }), true);
+  await r2.getObjectStream({ provider: 'cloudflare-r2', key });
+  await r2.removeObject({ provider: 'cloudflare-r2', key });
+  r2.__test.resetClient();
+
+  const url = await r2.getSignedDownloadUrl({
+    key,
+    expiresIn: 60,
+    filename: 'probe.txt',
+    contentType: 'text/plain',
+  });
+  assert.match(url, /^https:\/\/[^?]+\?/);
+  assert.match(url, /X-Amz-Signature=/);
+
+  r2.__test.resetClient();
+  console.log('R2 storage unit tests passed.');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

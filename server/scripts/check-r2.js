@@ -56,7 +56,7 @@ async function main() {
   if (!r2.r2Configured()) {
     log('  status: NOT CONFIGURED');
     log('  set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,');
-    log('  R2_BUCKET_NAME and R2_ENDPOINT in the backend environment.');
+    log('  and R2_BUCKET_NAME in the backend environment.');
     return 2;
   }
 

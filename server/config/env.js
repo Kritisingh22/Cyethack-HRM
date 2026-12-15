@@ -227,7 +227,6 @@ function validateProductionEnvironment() {
         'R2_ACCESS_KEY_ID',
         'R2_SECRET_ACCESS_KEY',
         'R2_BUCKET_NAME',
-        'R2_ENDPOINT',
       ]);
     } else if (storage === 'google-drive') {
       requireNames(['GOOGLE_DRIVE_FOLDER_ID']);
@@ -258,7 +257,7 @@ function validateProductionEnvironment() {
     };
     validateUrl('RENDER_EXTERNAL_URL', value('RENDER_EXTERNAL_URL', ''), parseOrigin);
     validateUrl('COMPANY_WEBSITE', value('COMPANY_WEBSITE', ''), parseUrl);
-    validateUrl('R2_ENDPOINT', value('R2_ENDPOINT', ''), parseStorageEndpoint);
+    validateUrl('R2_PUBLIC_DEVELOPMENT_URL', value('R2_PUBLIC_DEVELOPMENT_URL', ''), parseUrl);
     const corsOrigins = value('CORS_ORIGINS', '');
     if (corsOrigins) {
       try {
@@ -446,9 +445,9 @@ if (!['auto', 'local', 'google-drive', 'cloudflare-r2'].includes(DOCUMENT_STORAG
   throw new Error('DOCUMENT_STORAGE must be auto, local, google-drive, or cloudflare-r2.');
 }
 if (isProd && DOCUMENT_STORAGE === 'cloudflare-r2' &&
-  !['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'R2_ENDPOINT']
+  !['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME']
     .every((name) => value(name, ''))) {
-  throw new Error('Production Cloudflare R2 storage requires all R2 credentials and endpoint settings.');
+  throw new Error('Production Cloudflare R2 storage requires R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.');
 }
 const GOOGLE_DRIVE_AUTH_MODE = value('GOOGLE_DRIVE_AUTH_MODE', 'service_account');
 if (!['service_account', 'oauth'].includes(GOOGLE_DRIVE_AUTH_MODE)) {
@@ -486,10 +485,27 @@ const DEMO_MODE = boolean('DEMO_MODE', false);
 if (isProd && (DEMO_MODE || FORCE_SEED)) {
   throw new Error('Demo seeding and forced seeding are not permitted in production.');
 }
-const R2_ENDPOINT_SETTING = value('R2_ENDPOINT', '');
-const R2_ENDPOINT = R2_ENDPOINT_SETTING
-  ? parseStorageEndpoint('R2_ENDPOINT', R2_ENDPOINT_SETTING, urlOptions)
+const R2_ACCOUNT_ID = value('R2_ACCOUNT_ID', '');
+if (R2_ACCOUNT_ID && !/^[a-f0-9]{32}$/i.test(R2_ACCOUNT_ID)) {
+  throw new Error('R2_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID.');
+}
+const R2_ENDPOINT = R2_ACCOUNT_ID
+  ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
   : '';
+const R2_PUBLIC_DEVELOPMENT_URL_SETTING = value('R2_PUBLIC_DEVELOPMENT_URL', '');
+let R2_PUBLIC_DEVELOPMENT_URL = '';
+if (R2_PUBLIC_DEVELOPMENT_URL_SETTING) {
+  try {
+    const parsed = parseUrl('R2_PUBLIC_DEVELOPMENT_URL', R2_PUBLIC_DEVELOPMENT_URL_SETTING, {
+      allowLocalhost: false,
+      requireHttps: true,
+      requirePublicHostname: true,
+    });
+    R2_PUBLIC_DEVELOPMENT_URL = parsed.origin;
+  } catch (error) {
+    if (isProd) throw error;
+  }
+}
 
 module.exports = {
   NODE_ENV,
@@ -544,11 +560,12 @@ module.exports = {
   PAYROLL_CURRENCY: value('PAYROLL_CURRENCY', 'INR').toUpperCase(),
 
   DOCUMENT_STORAGE,
-  R2_ACCOUNT_ID: value('R2_ACCOUNT_ID', ''),
+  R2_ACCOUNT_ID,
   R2_ACCESS_KEY_ID: value('R2_ACCESS_KEY_ID', ''),
   R2_SECRET_ACCESS_KEY: value('R2_SECRET_ACCESS_KEY', ''),
   R2_BUCKET_NAME: value('R2_BUCKET_NAME', ''),
   R2_ENDPOINT,
+  R2_PUBLIC_DEVELOPMENT_URL,
   R2_REGION: value('R2_REGION', 'auto'),
   R2_SIGNED_URL_EXPIRY: integer('R2_SIGNED_URL_EXPIRY', 300, { min: 1, max: 604800 }),
   GOOGLE_DRIVE_AUTH_MODE,

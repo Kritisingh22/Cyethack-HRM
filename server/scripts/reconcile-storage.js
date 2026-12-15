@@ -52,6 +52,15 @@ async function reconcileOnce({ drive, specs, fixMissing = false, trashOrphans = 
         const meta = await drive.getFileMeta(key);
         if (!meta) ghosts.push({ label, reason: 'missing in Drive' });
         else if (meta.trashed) ghosts.push({ label, reason: 'in the Drive trash' });
+      } else if (provider === 'cloudflare-r2') {
+        referenced.add(key);
+        if (doc.uploadStatus === 'deleted') continue;
+        try {
+          const exists = await storage.objectExists({ provider: 'cloudflare-r2', key });
+          if (!exists) ghosts.push({ label, reason: 'missing in Cloudflare R2' });
+        } catch (e) {
+          ghosts.push({ label, reason: `R2 check failed: ${e.message}` });
+        }
       } else {
         const full = path.join(storage.UPLOAD_DIR, storage.safeKey(key));
         if (doc.uploadStatus === 'deleted') continue;

@@ -24,6 +24,7 @@ const { logAudit } = require("../utils/audit");
 const { userHasPermission } = require("../utils/permissions");
 const {
   putObject,
+  createObjectKey,
   getObjectStream,
   removeObject,
   getSignedDownloadUrl,
@@ -267,7 +268,7 @@ exports.upload = catchAsync(async (req, res) => {
 
   const docId = new mongoose.Types.ObjectId();
   const put = await putObject({
-    key: `documents/${String(docId)}-${slugName(req.file.originalname)}`,
+    key: `documents/${String(docId)}-${crypto.randomUUID()}`,
     buffer: req.file.buffer,
     contentType: req.file.mimetype,
     originalName: req.file.originalname,
