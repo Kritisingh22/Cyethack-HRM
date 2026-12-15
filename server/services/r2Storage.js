@@ -83,6 +83,27 @@ function isNotFound(error) {
   );
 }
 
+function logOperationFailure(operation, error, diagnostics = {}) {
+  const status = Number(error && error.$metadata && error.$metadata.httpStatusCode);
+  console.error(JSON.stringify({
+    level: 'error',
+    event: 'r2.operation.failed',
+    operation,
+    bucketName: cfg.R2_BUCKET_NAME || undefined,
+    documentId: diagnostics.documentId,
+    requestId: diagnostics.requestId,
+    userId: diagnostics.userId,
+    userRole: diagnostics.userRole,
+    fileName: diagnostics.fileName,
+    fileSize: diagnostics.fileSize,
+    httpStatus: Number.isFinite(status) && status ? status : undefined,
+    errorName: error && error.name ? error.name : 'Error',
+    errorCode: error && typeof error.code === 'string' ? error.code : undefined,
+    errorMessage: redactSensitive(error && error.message),
+    stack: redactSensitive(error && error.stack),
+  }));
+}
+
 function client() {
   if (!s3Client) {
     if (!r2Configured()) {
@@ -132,7 +153,7 @@ function sha256(buffer) {
  * Store a buffer in R2 and return where it landed.
  * @returns {{provider:string, key:string, size:number, checksum:string, url:string|null}}
  */
-async function putObject({ key, buffer, contentType, originalName, appProperties }) {
+async function putObject({ key, buffer, contentType, originalName, appProperties, diagnostics }) {
   if (!Buffer.isBuffer(buffer)) throw new ApiError(500, 'Upload payload must be a buffer.');
   if (!r2Configured()) throw new ApiError(503, 'Document storage is not configured on the server.');
 
@@ -140,6 +161,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   const safe = safeKey(key);
 
   let uploadAttempted = false;
+  let operation = 'PutObject';
   try {
     uploadAttempted = true;
     await withRetry(() => client().send(new PutObjectCommand({
@@ -152,6 +174,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
         ...(appProperties ? Object.fromEntries(Object.entries(appProperties).map(([k, v]) => [k, String(v)])) : {}),
       },
     })));
+    operation = 'HeadObject verification';
     const metadata = await withRetry(() => client().send(
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
     ));
@@ -159,6 +182,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
       throw new Error('R2 object verification failed: stored size does not match uploaded size.');
     }
   } catch (error) {
+    logOperationFailure(operation, error, diagnostics);
     if (uploadAttempted) {
       try {
         await withRetry(() => client().send(
@@ -168,7 +192,12 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
         console.error(JSON.stringify({
           level: 'error',
           event: 'r2.upload.compensation_failed',
+          operation: 'DeleteObject compensation',
+          bucketName: cfg.R2_BUCKET_NAME || undefined,
+          documentId: diagnostics && diagnostics.documentId,
+          requestId: diagnostics && diagnostics.requestId,
           errorName: cleanupError.name || 'Error',
+          httpStatus: cleanupError.$metadata && cleanupError.$metadata.httpStatusCode,
           errorCode: typeof cleanupError.code === 'string' ? cleanupError.code : undefined,
           errorMessage: redactSensitive(cleanupError.message),
           stack: redactSensitive(cleanupError.stack),

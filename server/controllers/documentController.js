@@ -268,16 +268,29 @@ exports.upload = catchAsync(async (req, res) => {
   }
 
   const docId = new mongoose.Types.ObjectId();
+  const diagnostics = {
+    documentId: String(docId),
+    requestId: req.requestId,
+    userId: String(req.user._id),
+    userRole: req.user.role,
+    fileName: req.file.originalname,
+    fileSize: req.file.size,
+  };
+  req.documentOperation = "r2.put-and-verify";
+  req.documentId = String(docId);
+  req.storageBucket = cfg.R2_BUCKET_NAME;
   const put = await putObject({
     key: `documents/${String(docId)}-${crypto.randomUUID()}`,
     buffer: req.file.buffer,
     contentType: req.file.mimetype,
     originalName: req.file.originalname,
     appProperties: { documentId: String(docId), uploadedBy: String(req.user._id) },
+    diagnostics,
   });
 
   let doc;
   try {
+    req.documentOperation = "mongodb.document.create";
     doc = await Document.create({
       _id: docId,
       title: req.body.title || req.file.originalname,
@@ -303,6 +316,23 @@ exports.upload = catchAsync(async (req, res) => {
       uploaderRole: req.user.role,
     });
   } catch (e) {
+    const metadataValidation = e && e.name === "ValidationError";
+    console.error(JSON.stringify({
+      level: "error",
+      event: metadataValidation ? "document.metadata.validation_failed" : "mongodb.document.create_failed",
+      operation: "Document.create",
+      requestId: req.requestId || undefined,
+      bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
+      documentId: String(docId),
+      userId: req.user && req.user._id ? String(req.user._id) : undefined,
+      userRole: req.user && req.user.role ? req.user.role : undefined,
+      fileName: req.file.originalname,
+      fileSize: req.file.size,
+      errorName: e.name || "Error",
+      errorCode: typeof e.code === "string" ? e.code : undefined,
+      errorMessage: redactSensitive(e.message),
+      stack: redactSensitive(e.stack),
+    }));
     // The bytes are already stored — clean up so no orphan is left behind.
     try {
       await removeObject({ provider: put.provider, key: put.key });
@@ -314,6 +344,8 @@ exports.upload = catchAsync(async (req, res) => {
         endpoint: String(req.originalUrl || req.path).split("?")[0],
         userId: req.user && req.user._id ? String(req.user._id) : undefined,
         userRole: req.user && req.user.role ? req.user.role : undefined,
+        bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
+        documentId: String(docId),
         fileName: req.file.originalname,
         fileSize: req.file.size,
         storageProvider: put.provider,

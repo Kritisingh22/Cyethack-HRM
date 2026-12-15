@@ -6,6 +6,7 @@
  * can't fail a legitimate request. Identity, IP and user-agent are taken from
  * the authenticated request, never from client-supplied fields. */
 const AuditLog = require('../models/AuditLog');
+const redactSensitive = require('./redactSensitive');
 
 function logAudit(req, { action, targetType, targetId, description } = {}) {
   try {
@@ -20,9 +21,37 @@ function logAudit(req, { action, targetType, targetId, description } = {}) {
       description,
       ip: req ? req.ip : undefined,
       userAgent: req && req.headers ? req.headers['user-agent'] : undefined
-    }).catch((e) => { console.error('[audit] failed to write log:', e.message); });
+    }).catch((e) => {
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'audit.write_failed',
+        requestId: req && req.requestId,
+        operation: action || 'AuditLog.create',
+        targetType,
+        targetId: targetId != null ? String(targetId) : undefined,
+        userId: actor && actor._id ? String(actor._id) : undefined,
+        userRole: actor && actor.role ? actor.role : undefined,
+        errorName: e.name || 'Error',
+        errorCode: typeof e.code === 'string' ? e.code : undefined,
+        errorMessage: redactSensitive(e.message),
+        stack: redactSensitive(e.stack),
+      }));
+    });
   } catch (e) {
-    console.error('[audit] logAudit error:', e.message);
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'audit.write_failed',
+      requestId: req && req.requestId,
+      operation: action || 'AuditLog.create',
+      targetType,
+      targetId: targetId != null ? String(targetId) : undefined,
+      userId: req && req.user && req.user._id ? String(req.user._id) : undefined,
+      userRole: req && req.user && req.user.role ? req.user.role : undefined,
+      errorName: e.name || 'Error',
+      errorCode: typeof e.code === 'string' ? e.code : undefined,
+      errorMessage: redactSensitive(e.message),
+      stack: redactSensitive(e.stack),
+    }));
     return Promise.resolve();
   }
 }

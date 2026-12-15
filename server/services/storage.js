@@ -109,7 +109,7 @@ const __test = {
  * Store a buffer and return where it landed.
  * @returns {{provider:string, key:string, driveFileId:string|null, folderId:string|null, size:number, checksum:string}}
  */
-async function putObject({ key, buffer, contentType, originalName, appProperties }) {
+async function putObject({ key, buffer, contentType, originalName, appProperties, diagnostics }) {
   if (!Buffer.isBuffer(buffer)) throw new ApiError(500, 'Upload payload must be a buffer.');
   const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
   const provider = activeProvider();
@@ -128,7 +128,7 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   }
 
   if (provider === 'cloudflare-r2') {
-    return r2.putObject({ key, buffer, contentType, originalName, appProperties });
+    return r2.putObject({ key, buffer, contentType, originalName, appProperties, diagnostics });
   }
 
   const stored = safeKey(key);

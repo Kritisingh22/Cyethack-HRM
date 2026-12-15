@@ -66,11 +66,28 @@ async function main() {
       return {};
     },
   });
-  await assert.rejects(
-    r2.putObject({ key, buffer: Buffer.from('small'), contentType: 'text/plain' }),
-    /stored size does not match/,
-  );
+  const loggedErrors = [];
+  const originalError = console.error;
+  console.error = (record) => loggedErrors.push(record);
+  try {
+    await assert.rejects(
+      r2.putObject({
+        key,
+        buffer: Buffer.from('small'),
+        contentType: 'text/plain',
+        diagnostics: { documentId: 'document-123', requestId: 'request-123' },
+      }),
+      /stored size does not match/,
+    );
+  } finally {
+    console.error = originalError;
+  }
   assert.equal(commands.some((command) => command.constructor.name === 'DeleteObjectCommand'), true);
+  const r2Failure = JSON.parse(loggedErrors[0]);
+  assert.equal(r2Failure.operation, 'HeadObject verification');
+  assert.equal(r2Failure.documentId, 'document-123');
+  assert.equal(r2Failure.requestId, 'request-123');
+  assert.equal(r2Failure.bucketName, 'test-bucket');
 
   r2.__test.resetClient();
   console.log('R2 storage unit tests passed.');
