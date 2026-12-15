@@ -118,6 +118,7 @@ function UploadDocumentModal({
   const [error, setError] = useState('');
 
   const isDragging = useRef(false);
+  const submitting = useRef(false);
 
   const onDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -170,6 +171,7 @@ function UploadDocumentModal({
   };
 
   const submit = async () => {
+    if (submitting.current) return;
     if (files.length === 0) {
       setError('Choose at least one file to upload.');
       return;
@@ -183,6 +185,7 @@ function UploadDocumentModal({
     const uploadVisibility = owner === 'company-wide' ? 'all' : visibility;
     const uploadCategory = docType === 'company' ? folder : category;
 
+    submitting.current = true;
     setBusy(true);
     setError('');
 
@@ -235,6 +238,7 @@ function UploadDocumentModal({
     }
 
     setBusy(false);
+    submitting.current = false;
     if (failed === 0) {
       toast(`${files.length} file(s) uploaded to Cloudflare R2.`, 'success');
       setFiles([]);

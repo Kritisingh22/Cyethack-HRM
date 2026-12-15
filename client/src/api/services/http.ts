@@ -53,12 +53,23 @@ export async function apiUpload<T>(
   path: string,
   form: FormData,
   onProgress?: (percent: number) => void,
-): Promise<T> {
+  expectedStatus?: number,
+): Promise<T | undefined> {
   if (method === 'POST' && onProgress) {
-    return apiUploadWithProgress<T>(path, form, onProgress);
+    return apiUploadWithProgress<T>(path, form, onProgress, expectedStatus);
   }
   const res = await apiRequest(path, { method, body: form });
-  return (await res.json()) as T;
+  if (expectedStatus !== undefined && res.status !== expectedStatus) {
+    throw new ApiError(
+      502,
+      'The server returned an unexpected status for this upload. Check the document list before retrying.',
+    );
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

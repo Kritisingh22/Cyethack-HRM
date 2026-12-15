@@ -227,7 +227,7 @@ export async function officialUploadDocument(input: OfficialUploadInput): Promis
   if (input.description) fd.append('description', input.description.slice(0, 1000));
   if (input.ownerEmployeeId) fd.append('owner', requireEmployeeObjId(input.ownerEmployeeId));
   if (input.visibility) fd.append('visibility', input.visibility);
-  await apiUpload('POST', '/api/documents', fd, input.onProgress);
+  await apiUpload('POST', '/api/documents', fd, input.onProgress, 201);
   await refetchKeys(['documents']);
 }
 
