@@ -507,7 +507,15 @@ export function mapDocument(d: Raw): DocumentRecord {
     id: String(d._id),
     name: d.title || d.originalName || 'Document',
     type: d.category || 'Other',
-    owner: d.owner?.employeeId ?? null,
+    owner: d.owner?.employeeId ?? d.employee?.employeeId ?? null,
+    ownerName: d.owner?.fullName || d.employee?.fullName || undefined,
+    scope: d.scope === 'company' ? 'company' : d.scope === 'personal' ? 'personal' : undefined,
+    uploadedBy:
+      typeof d.uploadedBy === 'object' && d.uploadedBy
+        ? String((d.uploadedBy as { fullName?: string; name?: string }).fullName || (d.uploadedBy as { fullName?: string; name?: string }).name || '')
+        : typeof d.uploadedBy === 'string'
+          ? d.uploadedBy
+          : undefined,
     uploaded: dateOnly(d.createdAt),
     // Server records carry a real verification workflow (PUT /:id/verify).
     status: d.verified ? 'Verified' : 'Pending',

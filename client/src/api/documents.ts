@@ -82,6 +82,18 @@ export interface DocumentViewUrl {
   filename?: string;
 }
 
+export interface DocumentEmployeeOption {
+  id: string;
+  employeeId: string;
+  name: string;
+}
+
+export async function fetchDocumentEmployeeOptions(): Promise<DocumentEmployeeOption[]> {
+  const res = await apiRequest('/api/documents/employee-options');
+  const body = (await res.json()) as { employees: DocumentEmployeeOption[] };
+  return body.employees;
+}
+
 /**
  * Ask the server for a short-lived presigned inline URL (R2). Authorisation
  * is re-checked server-side; the URL itself expires in ~5 minutes and never

@@ -518,6 +518,11 @@ export interface DocumentRecord {
   type: string;
   /** employee/candidate id, or `null` for company-wide documents (manuals, circulars) */
   owner: string | null;
+  /** `company` for company-wide resources, `personal` for employee documents. */
+  scope?: 'company' | 'personal';
+  ownerName?: string;
+  /** Server session only — full name of the user who uploaded the document. */
+  uploadedBy?: string;
   uploaded: string;
   status: 'Pending' | 'Verified' | 'Signed';
   /* server sessions only — storage-side facts for the viewer */

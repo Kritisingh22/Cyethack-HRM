@@ -53,7 +53,7 @@ const PERMISSIONS = {
     'attendance:read',
     'performance:read', 'performance:write',   // for their team (scoped in controller)
     'projects:read', 'projects:write',
-    'documents:read',
+    'documents:read', 'documents:write', 'documents:delete',
     'notices:read', 'notices:write',
     'helpdesk:read', 'helpdesk:write', 'helpdesk:manage',
     'reports:read', 'analytics:read',

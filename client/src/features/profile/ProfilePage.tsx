@@ -19,7 +19,9 @@ import { clampPct, money, pct } from '@/lib/format';
 import { PROFESSIONAL_TAX, salaryBreakdown } from '@/lib/payroll';
 import { apiRequest, isApiSession } from '@/api/client';
 import { apiUpload } from '@/api/services/http';
-import { downloadBlob, documentErrorMessage, fetchDocumentByReference, openDocument } from '@/api/documents';
+import { downloadBlob, documentErrorMessage, fetchDocumentBlob, openDocumentView } from '@/api/documents';
+import { mapDocument } from '@/api/realMap';
+import { employeeObjId } from '@/store/apiBridge';
 import type { DocumentRecord } from '@/types';
 
 export function ProfilePage() {
@@ -49,47 +51,48 @@ export function ProfilePage() {
   const [newDoc, setNewDoc] = useState<File | null>(null);
 
   const refreshMyDocs = useCallback(async () => {
-    if (!api || !me) return;
+    if (!api) return;
+    if (!me) {
+      setServerDocs([]);
+      return;
+    }
     try {
       setDocBusy(true);
-      const res = await apiRequest('/api/documents');
-      const data = await res.json();
-      const rows = (data.documents || []).filter(
-        (d: any) => String(d.owner?.employeeId || d.employee?.employeeId) === me.id || d.visibility === 'all',
-      );
+      const res = await apiRequest('/api/employee-documents/my');
+      const result = await res.json();
       setServerDocs(
-        rows.map((d: any) => ({
-          id: String(d._id),
-          name: d.title || d.originalName || 'Document',
-          type: d.category || 'Other',
-          owner: d.owner?.employeeId ?? null,
-          uploaded: toISO(new Date(d.createdAt)),
-          status: d.verified ? 'Verified' : 'Pending',
-          mimeType: typeof d.mimeType === 'string' ? d.mimeType : undefined,
-          size: typeof d.size === 'number' ? d.size : undefined,
-          uploadStatus:
-            d.uploadStatus === 'missing' || d.uploadStatus === 'deleted' ? d.uploadStatus : 'active',
-          referenceId: typeof d.referenceId === 'string' ? d.referenceId : undefined,
-        })),
+        (result.documents || [])
+          .filter((document: any) => document.scope === 'personal')
+          .map(mapDocument),
       );
-    } catch {
-      /* best-effort: the documents panel stays empty on failure */
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not load your personal documents.', 'error');
     } finally {
       setDocBusy(false);
     }
-  }, [api, me]);
+  }, [api, me, toast]);
 
   useEffect(() => {
     void refreshMyDocs();
   }, [refreshMyDocs]);
 
   const uploadMyDoc = async (file: File) => {
+    if (!me) {
+      toast('No employee record is linked to your account.', 'error');
+      return;
+    }
     setDocBusy(true);
     try {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('title', file.name);
       fd.append('category', 'Personal Document');
+      fd.append('visibility', 'private');
+      if (user?.role !== 'EMPLOYEE') {
+        const ownerId = employeeObjId(me.id);
+        if (!ownerId) throw new Error('Your employee record is not available for document upload.');
+        fd.append('owner', ownerId);
+      }
       await apiUpload('POST', '/api/documents', fd);
       setNewDoc(null);
       await refreshMyDocs();
@@ -363,7 +366,7 @@ export function ProfilePage() {
         </div>
         {api ? (
           <>
-            <div className="form-2col" style={{ marginBottom: 10 }}>
+            {me ? <div className="form-2col" style={{ marginBottom: 10 }}>
               <input
                 id="pf-doc"
                 type="file"
@@ -378,8 +381,10 @@ export function ProfilePage() {
               >
                 {docBusy ? 'Uploading…' : 'Upload document'}
               </button>
-            </div>
-            {serverDocs.length === 0 ? (
+            </div> : <div className="sub">No employee record is linked to this account.</div>}
+            {docBusy && serverDocs.length === 0 ? (
+              <div className="sub">Loading documents…</div>
+            ) : serverDocs.length === 0 ? (
               <EmptyState icon="fileText" title="No documents yet" sub="Uploaded documents and payslip archives appear here." />
             ) : (
               <div className="table-scroll">
@@ -407,7 +412,7 @@ export function ProfilePage() {
                         <td className="num">
                           <button
                             className="icon-btn"
-                            onClick={() => void openDocument(d.referenceId ?? d.id, d.name)}
+                            onClick={() => void openDocumentView(d.id, d.name)}
                             type="button"
                             title="Open"
                           >
@@ -416,10 +421,12 @@ export function ProfilePage() {
                           <button
                             className="icon-btn"
                             onClick={() => {
-                              void fetchDocumentByReference(d.referenceId ?? d.id, {
+                              void fetchDocumentBlob(d.id, {
                                 download: true,
                                 fallbackName: d.name,
-                              }).then(({ blob, filename }) => downloadBlob(blob, filename));
+                              })
+                                .then(({ blob, filename }) => downloadBlob(blob, filename))
+                                .catch((err) => toast(documentErrorMessage(err), 'error'));
                             }}
                             type="button"
                             title="Download"

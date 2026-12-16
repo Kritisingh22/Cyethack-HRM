@@ -110,7 +110,7 @@ export default function ManagerDocumentsPage() {
 
   return (
     <div className="ws-page">
-      <div className="ws-page-head"><h1>Team Documents</h1><span className="ws-scope">Your team's documents</span></div>
+      <div className="ws-page-head"><h1>Employee Documents</h1><span className="ws-scope">Personal documents across all employees</span></div>
 
       <Card>
         <DataTable

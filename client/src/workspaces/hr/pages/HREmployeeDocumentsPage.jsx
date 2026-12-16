@@ -112,7 +112,7 @@ export default function HREmployeeDocumentsPage() {
 
   return (
     <div className="ws-page">
-      <div className="ws-page-head"><h1>Employee Documents</h1><span className="ws-scope">Company-wide document management</span></div>
+      <div className="ws-page-head"><h1>Employee Documents</h1><span className="ws-scope">Personal documents across all employees</span></div>
 
       <Card>
         <DataTable

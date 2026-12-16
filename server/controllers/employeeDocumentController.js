@@ -8,10 +8,15 @@ const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
-const { teamEmployeeIds } = require('../utils/teamScope');
 const { contentDisposition } = require('../utils/contentDisposition');
 const { bytesMatchDeclared, extensionOf } = require('../middleware/upload');
 const cfg = require('../config/env');
+const {
+  personalScopeFilter,
+  isPersonalDocument,
+  scopeForClient,
+  isOwnPersonalDocument,
+} = require('../utils/documentScope');
 
 // Categories kept even after "deletion" (archived metadata, bytes retained).
 const RETAIN_CATEGORIES = new Set(['payslip', 'Payslip', 'contract', 'Contract', 'id_proof', 'ID Proof', 'certificate', 'Certificate', 'hr_manual', 'HR Manual', 'onsite_manual', 'policy', 'Policy']);
@@ -20,44 +25,13 @@ async function myEmployee(user) {
   return Employee.findOne({ $or: [{ user: user._id }, { employeeId: user.employeeId }] }).select('_id');
 }
 
-/** Coerce a possibly-populated mongoose doc to its id string. */
-function idOf(v) {
-  if (v == null) return v;
-  if (typeof v === 'object' && v._id) return String(v._id);
-  return String(v);
-}
-
 async function canAccessDocument(user, document) {
-  // The uploader can always access their own record.
-  if (document.uploadedBy && idOf(document.uploadedBy) === idOf(user._id)) return true;
+  if (!document || !isPersonalDocument(document)) return false;
+  if (['ADMIN', 'SUPER_ADMIN', 'HR', 'MANAGER'].includes(user.role)) return true;
+  if (user.role !== 'EMPLOYEE') return false;
 
-  const empId = document.employee || document.owner;
-  // The employee the record is about always reaches their own document.
   const me = await myEmployee(user);
-  if (me && empId && idOf(empId) === idOf(me._id)) return true;
-
-  if (['ADMIN', 'SUPER_ADMIN'].includes(user.role)) return true;
-
-  if (document.visibility === 'hr_only') return user.role === 'HR';
-
-  if (user.role === 'HR') {
-    // HR reaches documents of employees within their scope (assigned +
-    // approved access-request grants); company-wide visibility additionally
-    // requires documents:read.
-    if (document.visibility === 'company') return userHasPermission(user, 'documents:read');
-    if (document.visibility === 'team' || document.visibility === 'private') {
-      const ids = await teamEmployeeIds(user);
-      return ids.some((id) => idOf(id) === idOf(empId));
-    }
-    return false;
-  }
-
-  if (document.visibility === 'company') return userHasPermission(user, 'documents:read');
-  if (document.visibility === 'team' && user.role === 'MANAGER') {
-    const ids = await teamEmployeeIds(user);
-    return ids.some((id) => idOf(id) === idOf(empId));
-  }
-  return false;
+  return !!me && isOwnPersonalDocument(document, me._id, user._id);
 }
 
 exports.list = catchAsync(async (req, res) => {
@@ -66,37 +40,55 @@ exports.list = catchAsync(async (req, res) => {
   }
 
   const { employeeId, category, verified } = req.query;
-  const filter = { uploadStatus: { $ne: 'deleted' }, scope: 'personal' };
+  const clauses = [
+    { uploadStatus: { $ne: 'deleted' } },
+    personalScopeFilter(),
+  ];
+
+  const isAll = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role);
+  const isHrOrMgr = req.user.role === 'HR' || req.user.role === 'MANAGER';
+  let targetEmployeeId = employeeId;
 
   if (employeeId) {
-    // Check if user can view this employee's documents
     const employee = await Employee.findById(employeeId);
     if (!employee) throw ApiError.notFound('Employee not found.');
 
-    const ids = await (async () => {
-      if (['ADMIN', 'SUPER_ADMIN'].includes(req.user.role)) return [String(employee._id)];
-      if (req.user.role === 'HR' || req.user.role === 'MANAGER') {
-        return (await teamEmployeeIds(req.user)).map(String);
-      }
+    if (!isAll && !isHrOrMgr) {
       const me = await myEmployee(req.user);
-      return me ? [String(me._id)] : [];
-    })();
-    if (!ids.includes(String(employee._id))) {
-      throw ApiError.forbidden('You do not have permission to view this employee\'s documents.');
+      if (!me || String(me._id) !== String(employee._id)) {
+        throw ApiError.forbidden('You do not have permission to view this employee\'s documents.');
+      }
     }
-    filter.employee = employeeId;
-  } else if (req.user.role === 'HR' || req.user.role === 'MANAGER') {
-    const ids = await teamEmployeeIds(req.user);
-    filter.employee = { $in: ids };
-  } else if (['ADMIN', 'SUPER_ADMIN'].includes(req.user.role)) {
-    // Admins may review the whole register.
-  } else {
+  } else if (!isAll && !isHrOrMgr) {
     const me = await myEmployee(req.user);
-    filter.employee = me ? me._id : null;
+    targetEmployeeId = me ? String(me._id) : null;
   }
 
-  if (req.query.category) filter.category = req.query.category;
-  if (req.query.verified !== undefined) filter.verified = req.query.verified === 'true';
+  if (targetEmployeeId) {
+    const employeeBranches = [
+      { employee: targetEmployeeId },
+      { owner: targetEmployeeId },
+    ];
+    if (req.user.role === 'EMPLOYEE') {
+      employeeBranches.push({
+        employee: null,
+        owner: null,
+        uploadedBy: req.user._id,
+      });
+    }
+    clauses.push({
+      $or: employeeBranches,
+    });
+  } else if (!isAll && !isHrOrMgr) {
+    clauses.push({
+      uploadedBy: req.user._id,
+      employee: null,
+      owner: null,
+    });
+  }
+  if (category) clauses.push({ category });
+  if (verified !== undefined) clauses.push({ verified: verified === 'true' });
+  const filter = { $and: clauses };
 
   const page = Math.max(1, parseInt(req.query.page) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
@@ -105,6 +97,7 @@ exports.list = catchAsync(async (req, res) => {
   const [documents, total] = await Promise.all([
     Document.find(filter)
       .populate('employee', 'employeeId fullName department designation')
+      .populate('owner', 'employeeId fullName')
       .populate('uploadedBy', 'fullName email')
       .populate('verifiedBy', 'fullName email')
       .sort({ createdAt: -1 })
@@ -113,7 +106,12 @@ exports.list = catchAsync(async (req, res) => {
     Document.countDocuments(filter),
   ]);
 
-  res.json({ documents, total, page, pages: Math.ceil(total / limit) });
+  const rows = documents.map((document) => {
+    const result = document.toJSON();
+    result.scope = scopeForClient(document);
+    return result;
+  });
+  res.json({ documents: rows, total, page, pages: Math.ceil(total / limit) });
 });
 
 /* GET /api/employee-documents/my — the caller's own personal documents. */
@@ -131,7 +129,7 @@ exports.getOne = catchAsync(async (req, res) => {
     .populate('verifiedBy', 'fullName email');
 
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
   if (!(await canAccessDocument(req.user, document))) {
     throw ApiError.forbidden('You do not have permission to view this document.');
@@ -141,12 +139,18 @@ exports.getOne = catchAsync(async (req, res) => {
 });
 
 exports.upload = catchAsync(async (req, res) => {
-  if (!userHasPermission(req.user, 'documents:write') && !userHasPermission(req.user, 'documents:write_own')) {
+  if (req.user.role === 'EMPLOYEE') {
+    throw ApiError.forbidden('Employee uploads are available from My Profile > Documents.');
+  }
+  if (
+    !['HR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN'].includes(req.user.role) ||
+    !userHasPermission(req.user, 'documents:write')
+  ) {
     throw ApiError.forbidden('You do not have permission to upload documents.');
   }
 
   let { employeeId } = req.body;
-  const { type, category, visibility } = req.body;
+  const { type, category } = req.body;
   const file = req.file;
 
   if (!file) throw ApiError.badRequest('No file uploaded.');
@@ -154,31 +158,14 @@ exports.upload = catchAsync(async (req, res) => {
     throw ApiError.badRequest('The file content does not match its declared type.');
   }
 
-  // Self-service uploads may omit employeeId — derive the caller's own record
-  // server-side rather than trusting the client.
-  if (!employeeId) {
-    const self = await myEmployee(req.user);
-    if (self) employeeId = String(self._id);
-  }
+  // HR / MANAGER / ADMIN / SUPER_ADMIN must pick an employee. A document
+  // with no employee is not allowed here.
   if (!employeeId) throw ApiError.badRequest('employeeId is required.');
+  const exists = await Employee.findById(employeeId).select('_id');
+  if (!exists) throw ApiError.notFound('Employee not found.');
 
   const employee = await Employee.findById(employeeId);
   if (!employee) throw ApiError.notFound('Employee not found.');
-
-  // Check if user can upload for this employee
-  if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    if (!me || String(me._id) !== String(employeeId)) {
-      throw ApiError.forbidden('You can only upload documents for yourself.');
-    }
-  } else if (req.user.role === 'MANAGER' || req.user.role === 'HR') {
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some((id) => String(id) === String(employeeId))) {
-      throw ApiError.forbidden(req.user.role === 'MANAGER'
-        ? 'You can only upload documents for your team members.'
-        : 'You can only upload documents for your assigned employees.');
-    }
-  }
 
   const docCategory = category || 'personal';
   const buffer = file.buffer;
@@ -228,7 +215,7 @@ exports.upload = catchAsync(async (req, res) => {
       size: put.size,
       uploadedBy: req.user._id,
       uploaderRole: req.user.role,
-      visibility: visibility || 'private',
+      visibility: 'private',
     });
   } catch (e) {
     // Clean up the stored bytes so no orphan is left behind.
@@ -262,7 +249,7 @@ exports.download = catchAsync(async (req, res) => {
     .populate('employee', 'employeeId fullName');
 
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
   if (!(await canAccessDocument(req.user, document))) {
     throw ApiError.forbidden('You do not have permission to download this document.');
@@ -293,15 +280,32 @@ exports.download = catchAsync(async (req, res) => {
 exports.update = catchAsync(async (req, res) => {
   const document = await Document.findById(req.params.id);
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
-  // Check if user can modify this document
-  const canModify = userHasPermission(req.user, 'documents:write') || String(document.uploadedBy) === String(req.user._id);
-  if (!canModify) throw ApiError.forbidden('You do not have permission to modify this document.');
+  const hasWritePermission = userHasPermission(req.user, 'documents:write');
+  const canModifyOwn = req.user.role === 'EMPLOYEE' &&
+    userHasPermission(req.user, 'documents:write_own') &&
+    await canAccessDocument(req.user, document);
+  if (!hasWritePermission && !canModifyOwn) {
+    throw ApiError.forbidden('You do not have permission to modify this document.');
+  }
+  if (!(await canAccessDocument(req.user, document))) {
+    throw ApiError.forbidden('You do not have permission to modify this document.');
+  }
+  if (
+    req.body.isVerified !== undefined &&
+    !userHasPermission(req.user, 'documents:verify')
+  ) {
+    throw ApiError.forbidden('You do not have permission to verify documents.');
+  }
 
   if (req.body.type !== undefined) document.type = req.body.type;
   if (req.body.category !== undefined) document.category = req.body.category;
-  if (req.body.visibility !== undefined) document.visibility = req.body.visibility;
+  if (req.user.role === 'EMPLOYEE') {
+    document.visibility = 'private';
+  } else if (req.body.visibility !== undefined) {
+    document.visibility = req.body.visibility;
+  }
   if (req.body.isVerified !== undefined) {
     document.verified = Boolean(req.body.isVerified);
     if (document.verified) {
@@ -337,7 +341,10 @@ exports.verify = catchAsync(async (req, res) => {
 
   const document = await Document.findById(req.params.id);
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
+  if (!(await canAccessDocument(req.user, document))) {
+    throw ApiError.forbidden('You do not have permission to verify this document.');
+  }
 
   document.verified = true;
   document.verifiedBy = req.user._id;
@@ -357,9 +364,13 @@ exports.verify = catchAsync(async (req, res) => {
 exports.delete = catchAsync(async (req, res) => {
   const document = await Document.findById(req.params.id);
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
-  const canDelete = userHasPermission(req.user, 'documents:delete') || String(document.uploadedBy) === String(req.user._id);
+  const me = req.user.role === 'EMPLOYEE' ? await myEmployee(req.user) : null;
+  const canDelete = req.user.role === 'EMPLOYEE'
+    ? !!me && isOwnPersonalDocument(document, me._id, req.user._id)
+    : userHasPermission(req.user, 'documents:delete') &&
+      await canAccessDocument(req.user, document);
   if (!canDelete) throw ApiError.forbidden('You do not have permission to delete this document.');
 
   // Retained categories (payroll/HR records) keep their bytes; everything else
@@ -393,7 +404,7 @@ exports.delete = catchAsync(async (req, res) => {
 exports.getSignedUrl = catchAsync(async (req, res) => {
   const document = await Document.findById(req.params.id);
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
   if (!(await canAccessDocument(req.user, document))) {
     throw ApiError.forbidden('You do not have permission to access this document.');
@@ -426,7 +437,7 @@ exports.getSignedUrl = catchAsync(async (req, res) => {
 exports.view = catchAsync(async (req, res) => {
   const document = await Document.findById(req.params.id);
   if (!document || document.uploadStatus === 'deleted') throw ApiError.notFound('Document not found.');
-  if (document.scope !== 'personal') throw ApiError.notFound('Document not found.');
+  if (!isPersonalDocument(document)) throw ApiError.notFound('Document not found.');
 
   if (!(await canAccessDocument(req.user, document))) {
     throw ApiError.forbidden('You do not have permission to view this document.');

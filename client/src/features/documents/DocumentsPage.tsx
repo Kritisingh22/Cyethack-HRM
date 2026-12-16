@@ -10,7 +10,7 @@
    provider links. Demo sessions keep the local register.
    ============================================================ */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ResourceView, type FieldDef } from '@/components/ui/ResourceView';
+import { ResourceView, type FieldDef, type FilterDef } from '@/components/ui/ResourceView';
 import { Modal } from '@/components/ui/Modal';
 import { Pill, Progress, Tabs } from '@/components/ui/primitives';
 import { Icon } from '@/components/ui/Icon';
@@ -22,8 +22,10 @@ import { isApiSession } from '@/api/client';
 import {
   downloadBlob,
   documentErrorMessage,
+  fetchDocumentEmployeeOptions,
   fetchDocumentBlob,
   openDocumentView,
+  type DocumentEmployeeOption,
 } from '@/api/documents';
 import {
   officialDeleteDocument,
@@ -31,7 +33,6 @@ import {
   officialVerifyDocument,
 } from '@/store/apiBridge';
 import { niceDate } from '@/lib/date';
-import { filterDemoEmployees } from '@/lib/lookups';
 import type { DocumentRecord } from '@/types';
 
 const DOC_TYPES = [
@@ -66,19 +67,6 @@ const API_CATEGORIES = [
 /** Select sentinel for documents that belong to the whole company. */
 const OWNER_ALL = 'ALL';
 
-/** Company resource folders/categories for organization. */
-const COMPANY_FOLDERS = [
-  { id: 'hr-manual', name: 'HR Manual', icon: 'bookOpen' },
-  { id: 'hr-policies', name: 'HR Policies', icon: 'shield' },
-  { id: 'on-site-manual', name: 'On-site Manual', icon: 'bookOpen' },
-  { id: 'on-site-policies', name: 'On-site Policies', icon: 'shield' },
-  { id: 'code-of-conduct', name: 'Code of Conduct', icon: 'shield' },
-  { id: 'employee-guidelines', name: 'Employee Guidelines', icon: 'bookOpen' },
-  { id: 'company-circulars', name: 'Company Circulars', icon: 'megaphone' },
-  { id: 'company-forms', name: 'Company Forms', icon: 'fileText' },
-  { id: 'other', name: 'Other Resources', icon: 'folder' },
-] as const;
-
 interface UploadFileItem {
   file: File;
   preview: string;
@@ -88,36 +76,37 @@ interface UploadFileItem {
 }
 
 interface UploadModalProps {
-  canManage: boolean;
-  isAdmin: boolean;
-  myId: string;
-  employees: Array<{ id: string; name: string }>;
+  mode: 'company' | 'personal';
   onClose: () => void;
 }
 
 /** Server-session upload: file → Cloudflare R2 through the HR server API. */
 function UploadDocumentModal({
-  canManage,
-  isAdmin,
-  myId,
-  employees,
+  mode,
   onClose,
 }: UploadModalProps) {
   const { toast } = useToast();
   const [files, setFiles] = useState<File[]>([]);
   const [uploadItems, setUploadItems] = useState<UploadFileItem[]>([]);
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Company Document');
-  const [owner, setOwner] = useState('company-wide');
-  const [visibility, setVisibility] = useState<'private' | 'hr' | 'all'>('private');
-  const [docType, setDocType] = useState<'company' | 'employee'>('company');
-  const [folder, setFolder] = useState('hr-manual');
-  const [expiryDate, setExpiryDate] = useState('');
+  const [category, setCategory] = useState(mode === 'company' ? 'HR Manual' : 'Personal Document');
+  const [owner, setOwner] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [employees, setEmployees] = useState<DocumentEmployeeOption[]>([]);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
 
   const isDragging = useRef(false);
+
+  useEffect(() => {
+    if (mode !== 'personal') return;
+    setEmployeesLoading(true);
+    fetchDocumentEmployeeOptions()
+      .then(setEmployees)
+      .catch((err) => setError(documentErrorMessage(err)))
+      .finally(() => setEmployeesLoading(false));
+  }, [mode]);
 
   const onDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -179,9 +168,10 @@ function UploadDocumentModal({
       return;
     }
 
-    const uploadOwner = owner === 'company-wide' ? null : owner;
-    const uploadVisibility = owner === 'company-wide' ? 'all' : visibility;
-    const uploadCategory = docType === 'company' ? folder : category;
+    if (mode === 'personal' && !owner) {
+      setError('Choose an employee to upload for.');
+      return;
+    }
 
     setBusy(true);
     setError('');
@@ -200,10 +190,10 @@ function UploadDocumentModal({
         await officialUploadDocument({
           file,
           title: title || file.name,
-          category: uploadCategory,
+          category,
           description: description || undefined,
-          ownerEmployeeId: canManage && uploadOwner ? uploadOwner : null,
-          visibility: canManage ? uploadVisibility : undefined,
+          ownerId: mode === 'personal' ? owner : null,
+          visibility: mode === 'company' ? 'all' : 'private',
           onProgress: (percent) => {
             setUploadItems((prev) =>
               prev.map((item, idx) =>
@@ -241,7 +231,7 @@ function UploadDocumentModal({
       setUploadItems([]);
       setTitle('');
       setDescription('');
-      setExpiryDate('');
+      setOwner('');
       onClose();
     } else {
       toast(`${failed} of ${files.length} upload(s) failed.`, 'error');
@@ -256,7 +246,7 @@ function UploadDocumentModal({
 
   return (
     <Modal
-      title="Upload document"
+      title={mode === 'company' ? 'Upload company resource' : 'Upload employee document'}
       onClose={onClose}
       footer={
         <>
@@ -374,55 +364,26 @@ function UploadDocumentModal({
           </select>
         </div>
 
-        {canManage && (
-          <>
-            <div className="field">
-              <label htmlFor="doc-type">Document Type</label>
-              <select id="doc-type" value={docType} onChange={(e) => setDocType(e.target.value as 'company' | 'employee')}>
-                <option value="company">Company Resource</option>
-                <option value="employee">Employee Document</option>
-              </select>
-            </div>
-            {docType === 'company' && canManage ? (
-              <div className="field">
-                <label htmlFor="doc-folder">Folder / Category</label>
-                <select id="doc-folder" value={folder} onChange={(e) => setFolder(e.target.value)}>
-                  {COMPANY_FOLDERS.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : null}
-            {canManage ? (
-              <div className="field">
-                <label htmlFor="doc-owner">Owner</label>
-                <select id="doc-owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
-                  <option value="company-wide">Company-wide (all employees)</option>
-                  {employees.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.name} ({e.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : null}
-            {canManage ? (
-              <div className="field">
-                <label htmlFor="doc-vis">Access</label>
-                <select
-                  id="doc-vis"
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value as 'private' | 'hr' | 'all')}
-                >
-                  <option value="private">Private — the employee and HR</option>
-                  <option value="hr">HR only</option>
-                  <option value="all">Visible to all employees</option>
-                </select>
-              </div>
-            ) : null}
-          </>
+        {mode === 'personal' ? (
+          <div className="field">
+            <label htmlFor="doc-owner">Employee</label>
+            <select
+              id="doc-owner"
+              value={owner}
+              onChange={(e) => setOwner(e.target.value)}
+              disabled={employeesLoading || busy}
+            >
+              <option value="">Choose an employee</option>
+              {employees.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name} ({e.employeeId})
+                </option>
+              ))}
+            </select>
+            {employeesLoading ? <div className="field-hint">Loading employees…</div> : null}
+          </div>
+        ) : (
+          <div className="field-hint">Company resources are visible to everyone.</div>
         )}
 
         <div className="field">
@@ -436,17 +397,6 @@ function UploadDocumentModal({
           />
         </div>
 
-        <div className="field">
-          <label htmlFor="doc-expiry">Expiry date (optional)</label>
-          <input
-            id="doc-expiry"
-            type="date"
-            className="input"
-            value={expiryDate}
-            onChange={(e) => setExpiryDate(e.target.value)}
-          />
-          <div className="field-hint">Optional. After this date the document may require renewal.</div>
-        </div>
       </div>
 
       {error ? (
@@ -463,78 +413,77 @@ function UploadDocumentModal({
 }
 
 export function DocumentsPage() {
-  const { data, dispatch, audit, nextId } = useApp();
+  const { data, dispatch, audit, nextId, hydrated } = useApp();
   const { canManage, user } = useAuth();
   const { toast } = useToast();
   const { query: seedQuery, clear } = useDrill();
   const [drill, setDrill] = useState(seedQuery);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'company' | 'employee'>('company');
-  const [docType, setDocType] = useState<'company' | 'employee'>('company');
-  const [folder, setFolder] = useState('hr-manual');
+  const [activeTab, setActiveTab] = useState<'company' | 'employee' | 'my'>('company');
+  const [uploadMode, setUploadMode] = useState<'company' | 'personal'>('company');
   const api = isApiSession();
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
-  const myId = user?.employeeId ?? '';
   const role = user?.role;
+  const isEmployee = role === 'EMPLOYEE';
+  const isHrOrManager = role === 'HR' || role === 'MANAGER';
+  const canUploadDocuments =
+    isHrOrManager || role === 'ADMIN' || role === 'SUPER_ADMIN';
+  const myId = user?.employeeId ?? '';
+  const docsLoading = api && !hydrated;
 
   /* lazy-sync the drill chip when a new global-search hit arrives */
   useEffect(() => {
     setDrill(seedQuery);
   }, [seedQuery]);
 
-  const filteredEmployees = filterDemoEmployees(data.employees);
-
-  const ownerName = (id: string | null) => {
+  const ownerName = (id: string | null, fullName?: string) => {
+    if (fullName) return fullName;
     if (id === null) return 'Company-wide';
     if (id.startsWith('CAN-')) return data.candidates.find((c) => c.id === id)?.name ?? id;
     return data.employees.find((e) => e.id === id)?.name ?? id;
   };
 
-  // Company resources: documents with owner === null (company-wide)
+  // API rows are already role-scoped by the server; scope also classifies legacy records.
   const companyResources = useMemo(() => {
-    let docs = data.documents.filter((d) => d.owner === null);
+    let docs = data.documents.filter((d) =>
+      api ? d.scope === 'company' : d.owner === null,
+    );
     if (activeTab === 'company' && drill) {
       const q = drill.toLowerCase();
-      docs = docs.filter((d) => `${d.name} ${d.type}`.toLowerCase().includes(q));
-    }
-    return docs;
-  }, [data.documents, drill, activeTab]);
-
-  // Employee documents: documents with an owner (employee-specific)
-  const employeeDocuments = useMemo(() => {
-    let docs = data.documents.filter((d) => d.owner !== null);
-    if (activeTab === 'employee' && drill) {
-      const q = drill.toLowerCase();
       docs = docs.filter((d) =>
-        `${d.name} ${d.type} ${ownerName(d.owner)}`.toLowerCase().includes(q),
+        `${d.name} ${d.type} ${d.referenceId || ''}`.toLowerCase().includes(q),
       );
     }
     return docs;
-  }, [data.documents, data.employees, data.candidates, drill, activeTab]);
+  }, [data.documents, drill, activeTab, api]);
 
-  // For employees: only show their own documents
+  // Employee API rows are role-scoped; employees receive only their own personal rows.
+  const employeeDocuments = useMemo(() => {
+    let docs = data.documents.filter((d) =>
+      api ? d.scope === 'personal' : d.owner !== null,
+    );
+    if (activeTab === 'employee' && drill) {
+      const q = drill.toLowerCase();
+      docs = docs.filter((d) =>
+        `${d.name} ${d.type} ${ownerName(d.owner, d.ownerName)} ${d.referenceId || ''}`.toLowerCase().includes(q),
+      );
+    }
+    return docs;
+  }, [data.documents, data.employees, data.candidates, drill, activeTab, api]);
+
+  // In API sessions the server has already applied the employee's personal scope.
   const myDocuments = useMemo(() => {
-    return data.documents.filter((d) => d.owner === myId);
-  }, [data.documents, myId]);
+    return api
+      ? employeeDocuments
+      : data.documents.filter((d) => d.owner === myId);
+  }, [api, data.documents, employeeDocuments, myId]);
 
   // Determine which documents to show based on role and active tab
   const rows = useMemo(() => {
     if (activeTab === 'company') {
       return companyResources;
-    } else if (activeTab === 'employee') {
-      // Managers and HR see all employee documents (global visibility)
-      // Employees only see their own
-      if (role === 'MANAGER' || role === 'HR' || role === 'ADMIN' || role === 'SUPER_ADMIN') {
-        return employeeDocuments;
-      }
-      return myDocuments;
     }
-    return [];
-  }, [activeTab, companyResources, employeeDocuments, myDocuments, role]);
-
-  const folderName = (id: string) => {
-    return COMPANY_FOLDERS.find((f) => f.id === id)?.name ?? id;
-  };
+    return isEmployee || activeTab === 'my' ? myDocuments : employeeDocuments;
+  }, [activeTab, companyResources, employeeDocuments, isEmployee, myDocuments]);
 
   const columns = [
     {
@@ -550,14 +499,21 @@ export function DocumentsPage() {
         </b>
       ),
     },
-    { header: 'Type', render: (d: DocumentRecord) => d.type },
+    { header: 'Category', render: (d: DocumentRecord) => d.type },
     {
-      header: activeTab === 'company' ? 'Folder' : 'Owner',
+      header: 'Owner',
       render: (d: DocumentRecord) =>
-        activeTab === 'company' ? folderName(d.type) : ownerName(d.owner),
+        d.scope === 'company' || (!api && d.owner === null)
+          ? 'Company-wide'
+          : d.owner
+            ? `${ownerName(d.owner, d.ownerName)} (${d.owner})`
+            : 'Personal',
     },
-    { header: 'Uploaded', render: (d: DocumentRecord) => <span className="num">{niceDate(d.uploaded)}</span> },
+    { header: 'Uploaded by', render: (d: DocumentRecord) => d.uploadedBy || '—' },
+    { header: 'Upload date', render: (d: DocumentRecord) => <span className="num">{niceDate(d.uploaded)}</span> },
+    { header: 'Size', render: (d: DocumentRecord) => d.size ? <span className="num">{(d.size / 1024 / 1024).toFixed(2)} MB</span> : '—' },
     { header: 'Status', render: (d: DocumentRecord) => <Pill status={d.status} /> },
+    { header: 'Reference ID', render: (d: DocumentRecord) => d.referenceId || '—' },
   ];
 
   const form: FieldDef[] = [
@@ -653,23 +609,35 @@ export function DocumentsPage() {
   const rowActions = (d: DocumentRecord) => {
     if (api) {
       const base: Array<{ key: string; label: string }> = [
-        { key: 'open', label: 'Open file' },
+        { key: 'open', label: 'View' },
         { key: 'download', label: 'Download' },
       ];
       if (canManage && d.status === 'Pending') base.push({ key: 'verify', label: 'Verify' });
-      if (canManage) base.push({ key: 'delete', label: 'Delete' });
+      if (canManage || (isEmployee && d.scope === 'personal')) {
+        base.push({ key: 'delete', label: 'Delete' });
+      }
       return base;
     }
     return canManage && d.status === 'Pending' ? [{ key: 'verify', label: 'Verify' }] : [];
   };
 
-  // Tab configuration based on role
-  const tabs = canManage
+  const categoryOptions = Array.from(new Set(rows.map((document) => document.type)))
+    .map((value) => ({ value, label: value }));
+  const ownerOptions = Array.from(
+    new Set(rows.flatMap((document) => document.owner ? [document.owner] : [])),
+  ).map((id) => ({
+    value: id,
+    label: `${ownerName(id, rows.find((document) => document.owner === id)?.ownerName)} (${id})`,
+  }));
+  const tabs = isEmployee
     ? [
         { key: 'company', label: `Company Resources (${companyResources.length})` },
-        { key: 'employee', label: `Employee Documents (${employeeDocuments.length})` },
+        { key: 'my', label: `My Documents (${myDocuments.length})` },
       ]
-    : [{ key: 'employee', label: `My Documents (${myDocuments.length})` }];
+    : [
+        { key: 'company', label: `Company Resources (${companyResources.length})` },
+        { key: 'employee', label: `Employee Documents (${employeeDocuments.length})` },
+      ];
 
   return (
     <div className="grid">
@@ -679,41 +647,37 @@ export function DocumentsPage() {
             <h2>
               {activeTab === 'company'
                 ? 'Company Resources'
-                : role === 'EMPLOYEE'
+                : isEmployee || activeTab === 'my'
                   ? 'My Documents'
                   : 'Employee Documents'}
             </h2>
             <div className="sub">
               {activeTab === 'company'
-                ? 'Company-wide resources: HR Manual, Policies, Circulars, Forms, and other approved resources'
-                : role === 'EMPLOYEE'
-                  ? 'Your personal documents: offer letters, ID proofs, certificates, and letters'
-                  : canManage
-                    ? 'Employee-specific documents across all employees — offer letters, ID proofs, certificates, and personal records'
-                    : 'Employee-specific documents: offer letters, ID proofs, certificates, and personal records'}
+                ? 'Company-wide resources: HR Manual, Policies, Circulars, Forms, and other approved resources.'
+                : isEmployee || activeTab === 'my'
+                  ? 'Your personal documents. Upload documents from My Profile > Documents.'
+                  : 'Personal documents across all employees.'}
             </div>
           </div>
-          {api && canManage ? (
-            <button className="btn btn-primary" type="button" onClick={() => setUploadOpen(true)}>
-              <Icon name="plus" size={14} /> Upload document
+          <Tabs
+            tabs={tabs}
+            active={activeTab}
+            onChange={(key) => setActiveTab(key as 'company' | 'employee' | 'my')}
+          />
+          {api && canUploadDocuments ? (
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => {
+                setUploadMode(activeTab === 'company' ? 'company' : 'personal');
+                setUploadOpen(true);
+              }}
+            >
+              <Icon name="plus" size={14} />
+              {activeTab === 'company' ? 'Upload company resource' : 'Upload employee document'}
             </button>
           ) : null}
         </div>
-
-        {activeTab === 'company' ? (
-          <div style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {COMPANY_FOLDERS.map((f) => (
-              <button
-                key={f.id}
-                className={`pill${folder === f.id ? ' active' : ''}`}
-                onClick={() => setFolder(f.id)}
-                type="button"
-              >
-                <Icon name={f.icon} size={14} /> {f.name}
-              </button>
-            ))}
-          </div>
-        ) : null}
 
         {drill ? (
           <div style={{ marginBottom: 12 }}>
@@ -726,33 +690,41 @@ export function DocumentsPage() {
           </div>
         ) : null}
 
-        <ResourceView
+        {docsLoading ? (
+          <div style={{ padding: 24, textAlign: 'center' }}>
+            <Progress value={100} label="Loading documents…" />
+          </div>
+        ) : <ResourceView
           rows={rows}
           rowId={(d) => d.id}
           columns={columns}
-          search={(d) => `${d.name} ${d.type} ${activeTab === 'company' ? d.type : ownerName(d.owner)}`}
+          search={(d) => `${d.name} ${d.type} ${ownerName(d.owner, d.ownerName)} ${d.uploadedBy || ''} ${d.referenceId || ''}`}
           filters={[
-            { key: 'type', label: 'All types', options: DOC_TYPES.map((t) => ({ value: t, label: t })), match: (d, v) => d.type === v },
-            { key: 'status', label: 'All statuses', options: DOC_STATUSES.map((s) => ({ value: s, label: s })), match: (d, v) => d.status === v },
-          ]}
+            { key: 'category', label: 'All categories', options: categoryOptions, match: (d, v) => d.type === v },
+            ...(isHrOrManager && activeTab === 'employee'
+              ? [{ key: 'owner', label: 'All owners', options: ownerOptions, match: (d: DocumentRecord, v: string) => d.owner === v }]
+              : []),
+          ] as FilterDef<DocumentRecord>[]}
           summary={[
             { k: 'Documents', v: rows.length },
             { k: 'Verified', v: rows.filter((d) => d.status === 'Verified').length },
-            { k: 'Signed', v: rows.filter((d) => d.status === 'Signed').length },
             { k: 'Pending', v: rows.filter((d) => d.status === 'Pending').length },
           ]}
           actions={rowActions}
           onAction={(key, d) => void runAction(key, d)}
           detail={(d) => [
-            'Document',
             ['Name', d.name],
-            ['Type', d.type],
-            ['Folder', activeTab === 'company' ? folderName(d.type) : '—'],
-            ['Owner', ownerName(d.owner)],
-            ['Uploaded', niceDate(d.uploaded)],
+            ['Category', d.type],
+            ['Owner', d.scope === 'company' || (!api && d.owner === null)
+              ? 'Company-wide'
+              : d.owner
+                ? `${ownerName(d.owner, d.ownerName)} (${d.owner})`
+                : 'Personal'],
+            ['Uploaded by', d.uploadedBy || '—'],
+            ['Upload date', niceDate(d.uploaded)],
+            ['Size', d.size ? `${(d.size / 1024 / 1024).toFixed(2)} MB` : '—'],
             ['Status', <Pill status={d.status} key="st" />],
             ...(d.description ? ([['Description', d.description]] as Array<[string, string]>) : []),
-            ...(d.size ? ([['Size', `${(d.size / 1024 / 1024).toFixed(2)} MB`]] as Array<[string, string]>) : []),
             ...(d.referenceId ? ([['Reference', d.referenceId]] as Array<[string, string]>) : []),
             ['Record id', d.id],
           ]}
@@ -762,7 +734,7 @@ export function DocumentsPage() {
           createLabel="Add document"
           searchPlaceholder="Search documents…"
           emptyIcon="fileText"
-        />
+        />}
 
         <div className="card-foot">
           {api
@@ -773,10 +745,7 @@ export function DocumentsPage() {
 
       {uploadOpen ? (
         <UploadDocumentModal
-          canManage={canManage}
-          isAdmin={isAdmin}
-          myId={myId}
-          employees={data.employees.map((e) => ({ id: e.id, name: e.name }))}
+          mode={uploadMode}
           onClose={() => setUploadOpen(false)}
         />
       ) : null}

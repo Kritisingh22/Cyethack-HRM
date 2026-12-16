@@ -86,6 +86,8 @@ function employeeObjId(employeeId: string | null | undefined): string | null {
   return found ? String(found._id) : null;
 }
 
+export { employeeObjId };
+
 function requireEmployeeObjId(employeeId: string | null | undefined): string {
   const id = employeeObjId(employeeId);
   if (!id) {
@@ -212,6 +214,8 @@ export interface OfficialUploadInput {
   description?: string;
   /** employeeId as shown in the UI — translated to the server's id. Omit for self. */
   ownerEmployeeId?: string | null;
+  /** Mongo employee id returned by the restricted document owner-options API. */
+  ownerId?: string | null;
   /** 'all' = visible to every employee (HR/Admin); others are forced private */
   visibility?: 'private' | 'hr' | 'all';
   /** Optional real byte-level progress callback (0–100). */
@@ -225,7 +229,8 @@ export async function officialUploadDocument(input: OfficialUploadInput): Promis
   fd.append('title', (input.title || input.file.name).slice(0, 200));
   fd.append('category', input.category);
   if (input.description) fd.append('description', input.description.slice(0, 1000));
-  if (input.ownerEmployeeId) fd.append('owner', requireEmployeeObjId(input.ownerEmployeeId));
+  if (input.ownerId) fd.append('owner', input.ownerId);
+  else if (input.ownerEmployeeId) fd.append('owner', requireEmployeeObjId(input.ownerEmployeeId));
   if (input.visibility) fd.append('visibility', input.visibility);
   await apiUpload('POST', '/api/documents', fd, input.onProgress);
   await refetchKeys(['documents']);

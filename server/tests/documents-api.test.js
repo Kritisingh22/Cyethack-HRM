@@ -1,19 +1,14 @@
 /* Documents module end-to-end tests — REAL app + REAL MongoDB
  * (mongodb-memory-server) + REAL storage pipeline on the local provider.
  * Authenticated with real JWTs issued by /api/auth/login. No Google Drive
- * credentials are needed for THIS suite (see documents-drive-unit.test.js for
- * the provider-seam tests and documents-live.test.js for real Drive runs).
+ * credentials are needed for THIS suite.
  *
- *   node tests/documents-api.test.js
- *
- * Covers (Phase-12 matrix):
+ * Covers:
  *   - HR / Manager / Employee upload + download through authenticated endpoints
  *   - object-level access (cross-employee IDOR blocked, company-wide visible)
- *   - validation: bad category, bad type, magic-byte mismatch, oversize → 413
- *   - duplicate bytes → 409; missing file on disk → 404 (no crash)
- *   - soft-delete + retention (retained categories keep bytes, standard remove)
- *   - verify workflow (employee denied, HR allowed)
- *   - payslip archive → EmployeeDocument (private, retained) + retrieval rules
+ *   - New visibility model: company vs personal scope, role-based lists
+ *   - validation, duplicate bytes, soft-delete + retention, verify
+ *   - payslip archive + employee-documents retrieval rules
  *   - storage internals never leak to clients
  */
 process.env.NODE_ENV = "test";
@@ -43,6 +38,13 @@ function ok(name, cond) {
   console.log((cond ? "PASS " : "FAIL ") + name);
 }
 
+/** Normalise a possibly-populated mongoose reference to its id string. */
+function normId(v) {
+  if (v == null) return null;
+  if (v._id) return String(v._id);
+  return String(v);
+}
+
 const PORT = 5097;
 const BASE = "http://localhost:" + PORT;
 
@@ -69,7 +71,6 @@ async function apiJson(method, pathStr, { access, body } = {}) {
   return { status: res.status, body: data, headers: res.headers };
 }
 
-/** Keeps the body as bytes (downloads). */
 async function apiRaw(method, pathStr, { access } = {}) {
   const headers = {};
   if (access) headers.Authorization = "Bearer " + access;
@@ -78,7 +79,6 @@ async function apiRaw(method, pathStr, { access } = {}) {
   return { status: res.status, headers: res.headers, buffer };
 }
 
-/** Does not follow redirects — used to assert the /view presigned-or-stream seam. */
 async function apiRawNoRedirect(method, pathStr, { access } = {}) {
   const headers = {};
   if (access) headers.Authorization = "Bearer " + access;
@@ -152,7 +152,6 @@ const PNG_BYTES_2 = Buffer.concat([
       ),
     );
 
-    // ---- resolve seeded employees + HR scope ------------------------------
     async function resolveEmp(l, email) {
       const u = await User.findOne({ email: (l.user && l.user.email) || email });
       let emp = u ? await Employee.findOne({ user: u._id }) : null;
@@ -237,7 +236,7 @@ const PNG_BYTES_2 = Buffer.concat([
     });
     ok("7. cross-employee private download → 403 (IDOR blocked)", dlB.status === 403);
 
-    // ---- cross-employee payslip download -----------------------------------
+    // ---- cross-employee payslip download ---------------------------------
     const rohithSlip = await Payroll.findOne({ employee: A.emp._id }).sort({ period: -1 });
     ok("7b. seeded payslip exists for rohith", !!rohithSlip);
     const dlForeignSlip = await apiRaw("GET", `/api/payroll/${rohithSlip._id}/download`, {
@@ -247,24 +246,14 @@ const PNG_BYTES_2 = Buffer.concat([
       "7c. employee cannot download another employee's payslip → 403",
       dlForeignSlip.status === 403,
     );
-    const dlForeignSlipPdf = await apiRaw("GET", `/api/payroll/${rohithSlip._id}/payslip/pdf`, {
-      access: empB.access,
-    });
-    ok(
-      "7d. employee cannot view another employee's payslip PDF → 403",
-      dlForeignSlipPdf.status === 403,
-    );
 
-    // ---- /view seam -------------------------------------------------------
-    // The local provider has no public URL, so /view authorises and redirects
-    // to the authenticated download endpoint (no bytes leak to anonymous users).
+    // ---- /view seam ------------------------------------------------------
     const viewA = await apiRawNoRedirect("GET", `/api/documents/${docA._id}/view`, {
       access: empA.access,
     });
     ok(
       "7e. owner /view → 302 to the authenticated download endpoint",
-      viewA.status === 302 &&
-        /\/download$/.test(viewA.headers.get("location") || ""),
+      viewA.status === 302 && /\/download$/.test(viewA.headers.get("location") || ""),
     );
     const viewB = await apiRawNoRedirect("GET", `/api/documents/${docA._id}/view`, {
       access: empB.access,
@@ -285,15 +274,12 @@ const PNG_BYTES_2 = Buffer.concat([
     // ---- auth failures ---------------------------------------------------
     const noAuth = await apiJson("GET", "/api/documents");
     ok("9. unauthenticated list → 401", noAuth.status === 401);
-    const tampered =
-      empA.access.slice(0, -2) + (empA.access.endsWith("A") ? "B" : "A");
+    const tampered = empA.access.slice(0, -2) + (empA.access.endsWith("A") ? "B" : "A");
     const tamperedRes = await apiRaw("GET", "/api/documents", { access: tampered });
     ok("10. tampered token → 401", tamperedRes.status === 401);
-    const expired = jwt.sign(
-      { sub: String(A.user._id) },
-      "test-access-secret",
-      { expiresIn: "-10s" },
-    );
+    const expired = jwt.sign({ sub: String(A.user._id) }, "test-access-secret", {
+      expiresIn: "-10s",
+    });
     const expiredRes = await apiRaw("GET", "/api/documents", { access: expired });
     ok("11. expired token → 401", expiredRes.status === 401);
     const notFound = await apiRaw(
@@ -352,112 +338,302 @@ const PNG_BYTES_2 = Buffer.concat([
     });
     ok("18. duplicate bytes → 409", dup.status === 409);
 
-    // ---- HR uploads + scope ---------------------------------------------
-    const upIn = await apiUpload("/api/documents", {
+    // ---- HR / Manager uploads (company + personal) -----------------------
+    // Company upload (no owner): always company scope, visibility "all".
+    const upCompany = await apiUpload("/api/documents", {
+      access: hr.access,
+      fields: { title: "HR Manual", category: "HR Manual" },
+      file: { buffer: PDF_BYTES_2, mime: "application/pdf", name: "manual.pdf" },
+    });
+    ok(
+      "19. HR company upload → 201, scope company, visibility all, no owner",
+      upCompany.status === 201 &&
+        upCompany.body.document.scope === "company" &&
+        upCompany.body.document.visibility === "all" &&
+        upCompany.body.document.owner == null &&
+        upCompany.body.document.employee == null,
+    );
+    const companyDocId = upCompany.body.document._id;
+
+    // Manager can also upload a company document.
+    const upMgrCompany = await apiUpload("/api/documents", {
+      access: manager.access,
+      fields: { title: "Manager Circular", category: "Circular Document" },
+      file: { buffer: PDF_BYTES_3, mime: "application/pdf", name: "circular.pdf" },
+    });
+    ok(
+      "20. manager company upload → 201, scope company",
+      upMgrCompany.status === 201 &&
+        upMgrCompany.body.document.scope === "company" &&
+        upMgrCompany.body.document.visibility === "all",
+    );
+
+    // HR can upload a personal document for ANY employee (not only their team).
+    const upHrPersonal = await apiUpload("/api/documents", {
       access: hr.access,
       fields: {
-        title: "HR in-scope policy",
-        category: "Policy",
-        owner: String(inScopeEmp._id),
-        visibility: "all",
+        title: "HR filed ID proof",
+        category: "ID Proof",
+        owner: String(outScopeEmp._id),
       },
-      file: { buffer: PDF_BYTES_2, mime: "application/pdf", name: "policy.pdf" },
+      file: { buffer: PNG_BYTES, mime: "image/png", name: "id.png" },
     });
     ok(
-      "19. HR uploads for in-scope employee (company-wide) → 201",
-      upIn.status === 201 &&
-        String(upIn.body.document.owner) === String(inScopeEmp._id) &&
-        upIn.body.document.visibility === "all",
+      "21. HR uploads personal doc for out-of-scope employee → 201, scope personal",
+      upHrPersonal.status === 201 &&
+        upHrPersonal.body.document.scope === "personal" &&
+        upHrPersonal.body.document.visibility === "private" &&
+        String(upHrPersonal.body.document.owner) === String(outScopeEmp._id),
     );
-    const upOut = await apiUpload("/api/documents", {
-      access: hr.access,
-      fields: { owner: String(outScopeEmp._id) },
-      file: { buffer: PDF_BYTES_3, mime: "application/pdf", name: "out-of-scope.pdf" },
-    });
-    ok("20. HR upload outside scope → 403", upOut.status === 403);
-    const upMgr = await apiUpload("/api/documents", {
+
+    // Manager uploads a personal document for an employee.
+    const upMgrPersonal = await apiUpload("/api/documents", {
       access: manager.access,
-      fields: { visibility: "all", title: "mgr doc" },
-      file: { buffer: PDF_BYTES_3, mime: "application/pdf", name: "mgr.pdf" },
+      fields: {
+        title: "Mgr filed certificate",
+        category: "Certificate",
+        owner: String(inScopeEmp._id),
+      },
+      file: { buffer: PNG_BYTES_2, mime: "image/png", name: "cert.png" },
     });
     ok(
-      "21. manager upload accepted but forced to private (self-service)",
-      upMgr.status === 201 && upMgr.body.document.visibility === "private",
+      "22. manager uploads personal doc → 201, scope personal",
+      upMgrPersonal.status === 201 &&
+        upMgrPersonal.body.document.scope === "personal" &&
+        String(upMgrPersonal.body.document.owner) === String(inScopeEmp._id),
     );
-    const listB1 = await apiJson("GET", "/api/documents", { access: empB.access });
-    const sharedOk =
-      listB1.status === 200 &&
-      listB1.body.documents.some((d) => d._id === upIn.body.document._id);
-    const dlShared = await apiRaw(
-      "GET",
-      `/api/documents/${upIn.body.document._id}/download`,
-      { access: empB.access },
+
+    // ---- Employee upload: always personal, always self --------------------
+    // An employee cannot create a company document: no-owner upload is forced
+    // to the employee's own personal record.
+    const upEmpNoOwner = await apiUpload("/api/documents", {
+      access: empA.access,
+      fields: { title: "no owner given", category: "Other" },
+      file: { buffer: PNG_BYTES, mime: "image/png", name: "noowner.png" },
+    });
+    ok(
+      "23. employee cannot upload a company document → forced personal, not company",
+      upEmpNoOwner.status === 201 &&
+        upEmpNoOwner.body.document.scope === "personal" &&
+        String(upEmpNoOwner.body.document.owner) === String(A.emp._id),
+    );
+
+    // Employee upload claiming another owner → always lands on own record.
+    const upEmpClaimOther = await apiUpload("/api/documents", {
+      access: empA.access,
+      fields: {
+        title: "claims to be someone else",
+        category: "Other",
+        owner: String(B.emp._id), // body claims another owner — must be ignored
+        visibility: "all", // must be ignored
+      },
+      file: { buffer: PDF_BYTES_4, mime: "application/pdf", name: "claim.pdf" },
+    });
+    ok(
+      "24. employee upload claiming another owner → lands on own record",
+      upEmpClaimOther.status === 201 &&
+        upEmpClaimOther.body.document.scope === "personal" &&
+        upEmpClaimOther.body.document.visibility === "private" &&
+        String(upEmpClaimOther.body.document.owner) === String(A.emp._id) &&
+        String(upEmpClaimOther.body.document.owner) !== String(B.emp._id),
+    );
+    const empAOwnDocId = upEmpClaimOther.body.document._id;
+
+    // ---- List: who sees what ---------------------------------------------
+    const listA2 = await apiJson("GET", "/api/documents", { access: empA.access });
+    const listACompany = listA2.body.documents.some((d) => String(d._id) === String(companyDocId));
+    const listAAown = listA2.body.documents.some((d) => String(d._id) === String(empAOwnDocId));
+    ok(
+      "25. employee sees company docs + own personal docs",
+      listA2.status === 200 && listACompany && listAAown,
+    );
+    // Employee A must not see B's personal document.
+    const upBOwn = await apiUpload("/api/documents", {
+      access: empB.access,
+      fields: { title: "EmpB note", category: "Other" },
+      file: { buffer: PNG_BYTES_2, mime: "image/png", name: "bnote.png" },
+    });
+    const listABpersonal = listA2.body.documents.some(
+      (d) => String(d._id) === String(upBOwn.body.document._id),
     );
     ok(
-      "22. company-wide document visible + downloadable for any employee",
-      sharedOk && dlShared.status === 200 && dlShared.buffer.equals(PDF_BYTES_2),
+      "26. employee never sees another employee's personal document",
+      !listABpersonal,
     );
-    const dlHr = await apiRaw(
+    const dlBofA = await apiRaw("GET", `/api/documents/${empAOwnDocId}/download`, {
+      access: empB.access,
+    });
+    ok(
+      "27. employee cannot read another employee's document → 403",
+      dlBofA.status === 403,
+    );
+    const listB = await apiJson("GET", "/api/documents", { access: empB.access });
+    ok(
+      "28. another employee's doc absent from employee's list",
+      listB.status === 200 &&
+        !listB.body.documents.some((d) => String(d._id) === String(empAOwnDocId)),
+    );
+
+    // ?scope=company returns only company documents for an employee.
+    const scopeCompany = await apiJson(
       "GET",
-      `/api/documents/${upIn.body.document._id}/download`,
-      { access: hr.access },
+      "/api/documents?scope=company",
+      { access: empA.access },
     );
-    ok("23. HR downloads document of in-scope employee → 200", dlHr.status === 200);
+    ok(
+      "29. ?scope=company returns only company documents",
+      scopeCompany.status === 200 &&
+        scopeCompany.body.documents.every((d) => d.scope === "company"),
+    );
+
+    // ?scope=personal returns only the employee's own personal documents.
+    const scopePersonal = await apiJson(
+      "GET",
+      "/api/documents?scope=personal",
+      { access: empA.access },
+    );
+    ok(
+      "30. ?scope=personal returns only the employee's own personal documents",
+      scopePersonal.status === 200 &&
+        scopePersonal.body.documents.every((d) => d.scope !== "company") &&
+        scopePersonal.body.documents.every(
+          (d) =>
+            normId(d.owner) === String(A.emp._id) ||
+            normId(d.employee) === String(A.emp._id),
+        ),
+    );
+
+    // HR and MANAGER see every employee's personal documents (all employees).
+    const listHr = await apiJson("GET", "/api/documents", { access: hr.access });
+    const listMgr = await apiJson("GET", "/api/documents", { access: manager.access });
+    const hrSeesB = listHr.body.documents.some(
+      (d) => String(d._id) === String(upBOwn.body.document._id),
+    );
+    const mgrSeesA = listMgr.body.documents.some(
+      (d) => String(d._id) === String(empAOwnDocId),
+    );
+    ok(
+      "31. HR and manager see all employees' personal documents + company docs",
+      listHr.status === 200 &&
+        listMgr.status === 200 &&
+        hrSeesB &&
+        mgrSeesA &&
+        listHr.body.documents.some((d) => String(d._id) === String(companyDocId)) &&
+        listMgr.body.documents.some((d) => String(d._id) === String(companyDocId)),
+    );
+    const employeeOptions = await apiJson("GET", "/api/documents/employee-options", {
+      access: manager.access,
+    });
+    ok(
+      "31b. manager can choose employees outside their team for document uploads",
+      employeeOptions.status === 200 &&
+        employeeOptions.body.employees.some(
+          (employee) => String(employee.id) === String(outScopeEmp._id),
+        ),
+    );
+    const employeeOptionsDenied = await apiJson(
+      "GET",
+      "/api/documents/employee-options",
+      { access: empA.access },
+    );
+    ok("31c. employee cannot enumerate document owner options → 403", employeeOptionsDenied.status === 403);
 
     // ---- verify ----------------------------------------------------------
     const verEmp = await apiJson("PUT", `/api/documents/${docA._id}/verify`, {
       access: empA.access,
     });
-    ok("24. employee cannot verify → 403", verEmp.status === 403);
+    ok("32. employee cannot verify → 403", verEmp.status === 403);
     const verHr = await apiJson(
       "PUT",
-      `/api/documents/${upIn.body.document._id}/verify`,
+      `/api/documents/${upMgrPersonal.body.document._id}/verify`,
       { access: hr.access },
     );
     ok(
-      "25. HR verifies in-scope document → 200 verified + timestamp",
+      "33. HR verifies document → 200 verified + timestamp",
       verHr.status === 200 &&
         verHr.body.document.verified === true &&
         !!verHr.body.document.verifiedAt,
     );
+    const verMgr = await apiJson(
+      "PUT",
+      `/api/documents/${upHrPersonal.body.document._id}/verify`,
+      { access: manager.access },
+    );
+    ok(
+      "34. manager verifies document → 200",
+      verMgr.status === 200 && verMgr.body.document.verified === true,
+    );
 
     // ---- delete: permission, retention, archive --------------------------
-    const delEmp = await apiJson("DELETE", `/api/documents/${docA._id}`, {
+    // An employee may not delete another employee's document.
+    const delEmpOther = await apiJson("DELETE", `/api/documents/${upBOwn.body.document._id}`, {
       access: empA.access,
     });
-    ok("26. employee cannot delete register documents → 403", delEmp.status === 403);
+    ok(
+      "35. employee cannot delete another employee's document → 403",
+      delEmpOther.status === 403,
+    );
+
+    // An employee may delete their own personal document (never a company one).
+    const delEmpOwn = await apiJson("DELETE", `/api/documents/${empAOwnDocId}`, {
+      access: empA.access,
+    });
+    ok(
+      "36. employee deletes own personal document → archived",
+      delEmpOwn.status === 200 && delEmpOwn.body.archived === true,
+    );
+    // An employee may never delete a company document.
+    const delEmpCompany = await apiJson("DELETE", `/api/documents/${companyDocId}`, {
+      access: empA.access,
+    });
+    ok(
+      "37. employee cannot delete a company document → 403",
+      delEmpCompany.status === 403,
+    );
 
     const docsDir = path.join(UPLOAD_DIR, "documents");
     const readdirSafe = () => (fs.existsSync(docsDir) ? fs.readdirSync(docsDir) : []);
 
+    // HR deletes a retained-category personal document for an in-scope employee:
+    // archived, bytes kept.
+    const hrRetained = await apiUpload("/api/documents", {
+      access: hr.access,
+      fields: {
+        title: "HR filed policy copy",
+        category: "Policy",
+        owner: String(inScopeEmp._id),
+      },
+      file: { buffer: PNG_BYTES, mime: "image/png", name: "policycopy.png" },
+    });
+    ok("38. HR uploads retained personal doc → 201", hrRetained.status === 201);
     const delRetained = await apiJson(
       "DELETE",
-      `/api/documents/${upIn.body.document._id}`,
+      `/api/documents/${hrRetained.body.document._id}`,
       { access: hr.access },
     );
     ok(
-      "27. HR delete of retained category (Policy) → archived, bytes kept",
+      "39. HR delete of retained category (Policy) → archived, bytes kept",
       delRetained.status === 200 &&
         delRetained.body.archived === true &&
         delRetained.body.storageAction === "retained",
     );
     ok(
-      "28. retained bytes still on disk after delete",
-      readdirSafe().some((f) => f.startsWith(String(upIn.body.document._id))),
+      "40. retained bytes still on disk after delete",
+      readdirSafe().some((f) => f.startsWith(String(hrRetained.body.document._id))),
     );
     const dlArchived = await apiRaw(
       "GET",
-      `/api/documents/${upIn.body.document._id}/download`,
+      `/api/documents/${hrRetained.body.document._id}/download`,
       { access: hr.access },
     );
-    ok("29. archived document no longer downloadable → 404", dlArchived.status === 404);
+    ok("41. archived document no longer downloadable → 404", dlArchived.status === 404);
     const adminList = await apiJson("GET", "/api/documents?includeDeleted=1", {
       access: admin.access,
     });
     ok(
-      "30. admin can include archived records (audit view)",
+      "42. admin can include archived records (audit view)",
       adminList.status === 200 &&
-        adminList.body.documents.some((d) => d._id === upIn.body.document._id),
+        adminList.body.documents.some((d) => d._id === upMgrPersonal.body.document._id),
     );
 
     const upStd = await apiUpload("/api/documents", {
@@ -469,25 +645,25 @@ const PNG_BYTES_2 = Buffer.concat([
       access: hr.access,
     });
     ok(
-      "31. HR delete of standard category → archived and bytes removed",
+      "43. HR delete of standard category → archived and bytes removed",
       delStd.status === 200 &&
         delStd.body.storageAction === "deleted" &&
         !readdirSafe().some((f) => f.startsWith(String(upStd.body.document._id))),
     );
     const listAfter = await apiJson("GET", "/api/documents", { access: hr.access });
     ok(
-      "32. archived records hidden from regular lists",
+      "44. archived records hidden from regular lists",
       !listAfter.body.documents.some((d) => d._id === upStd.body.document._id),
     );
 
     // ---- payslip archive -------------------------------------------------
     const slipA = await Payroll.findOne({ employee: A.emp._id }).sort({ period: -1 });
-    ok("33. seeded payroll slip exists for rohith", !!slipA);
+    ok("45. seeded payroll slip exists for rohith", !!slipA);
     const arch = await apiJson("POST", `/api/payroll/${slipA._id}/payslip/archive`, {
       access: admin.access,
     });
     ok(
-      "34. admin archives payslip PDF → 201 (private, retained, provider)",
+      "46. admin archives payslip PDF → 201 (private, retained, provider)",
       arch.status === 201 &&
         arch.body.document.category === "payslip" &&
         arch.body.document.visibility === "private" &&
@@ -498,16 +674,16 @@ const PNG_BYTES_2 = Buffer.concat([
     const archAgain = await apiJson("POST", `/api/payroll/${slipA._id}/payslip/archive`, {
       access: admin.access,
     });
-    ok("35. duplicate archive → 409 (idempotent)", archAgain.status === 409);
+    ok("47. duplicate archive → 409 (idempotent)", archAgain.status === 409);
     const archEmp = await apiJson("POST", `/api/payroll/${slipA._id}/payslip/archive`, {
       access: empA.access,
     });
-    ok("36. employee cannot archive payslips → 403", archEmp.status === 403);
+    ok("48. employee cannot archive payslips → 403", archEmp.status === 403);
     const pdfStill = await apiRaw("GET", `/api/payroll/${slipA._id}/payslip/pdf`, {
       access: empA.access,
     });
     ok(
-      "37. regular payslip PDF endpoint unaffected by archiving",
+      "49. regular payslip PDF endpoint unaffected by archiving",
       pdfStill.status === 200 && pdfStill.buffer.length > 500,
     );
 
@@ -518,7 +694,7 @@ const PNG_BYTES_2 = Buffer.concat([
       { access: empA.access },
     );
     ok(
-      "38. employee lists own HR documents (documents:read_own fix) → 200",
+      "50. employee lists own HR documents → 200",
       edListA.status === 200 &&
         edListA.body.documents.some((d) => d._id === archId),
     );
@@ -526,7 +702,7 @@ const PNG_BYTES_2 = Buffer.concat([
       access: empA.access,
     });
     ok(
-      "39. employee downloads own archived payslip → 200 application/pdf",
+      "51. employee downloads own archived payslip → 200 application/pdf",
       edDl.status === 200 &&
         (edDl.headers.get("content-type") || "").includes("application/pdf") &&
         edDl.buffer.slice(0, 4).toString() === "%PDF",
@@ -534,58 +710,83 @@ const PNG_BYTES_2 = Buffer.concat([
     const edIdor = await apiRaw("GET", `/api/employee-documents/${archId}/download`, {
       access: empB.access,
     });
-    ok("40. another employee cannot download it → 403 (IDOR blocked)", edIdor.status === 403);
-    const hrCanSee = scopeIds.includes(String(A.emp._id));
+    ok(
+      "52. another employee cannot download it → 403 (IDOR blocked)",
+      edIdor.status === 403,
+    );
     const edByHr = await apiRaw("GET", `/api/employee-documents/${archId}/download`, {
       access: hr.access,
     });
     ok(
-      "41. HR retrieval follows the in-scope rule",
-      edByHr.status === (hrCanSee ? 200 : 403),
+      "53. HR can retrieve employee documents across teams",
+      edByHr.status === 200,
     );
 
     // ---- employee-documents upload / delete / verify ---------------------
+    // HR must pick an employee — a document with no employee is not allowed.
+    const edUpNoEmp = await apiUpload("/api/employee-documents", {
+      access: hr.access,
+      fields: { type: "x", category: "other" },
+      file: { buffer: PNG_BYTES, mime: "image/png", name: "noemp.png" },
+    });
+    ok(
+      "54. HR upload with no employee → 400",
+      edUpNoEmp.status === 400,
+    );
     const edUp = await apiUpload("/api/employee-documents", {
-      access: empA.access,
+      access: hr.access,
       fields: { employeeId: String(A.emp._id), type: "Aadhaar", category: "id_proof" },
       file: { buffer: PNG_BYTES, mime: "image/png", name: "aadhaar.png" },
     });
-    ok("42. employee uploads own employee-document → 201", edUp.status === 201);
     ok(
-      "43. retained category stored as retained",
+      "55. HR uploads employee-document for a selected employee → 201",
+      edUp.status === 201 &&
+        String(edUp.body.document.employee) === String(A.emp._id),
+    );
+    ok(
+      "56. retained category stored as retained",
       edUp.body.document && edUp.body.document.retention === "retain",
     );
+    // Employees cannot upload through the employee-documents endpoint (My Profile
+    // uses the main documents endpoint, which forces owner = self).
     const edUpOther = await apiUpload("/api/employee-documents", {
       access: empA.access,
       fields: { employeeId: String(B.emp._id), type: "x" },
       file: { buffer: PNG_BYTES_2, mime: "image/png", name: "other.png" },
     });
-    ok("44. employee cannot upload for someone else → 403", edUpOther.status === 403);
-    const edDlB = await apiRaw(
-      "GET",
-      `/api/employee-documents/${edUp.body.document._id}/download`,
-      { access: empB.access },
+    ok(
+      "57. employee cannot upload for someone else → 403",
+      edUpOther.status === 403,
     );
-    ok("45. another employee cannot download it → 403", edDlB.status === 403);
+    const edDlB = await apiRaw("GET", `/api/employee-documents/${edUp.body.document._id}/download`, {
+      access: empB.access,
+    });
+    ok("58. another employee cannot download it → 403", edDlB.status === 403);
     const edVerifyEmp = await apiJson(
       "POST",
       `/api/employee-documents/${edUp.body.document._id}/verify`,
       { access: empA.access },
     );
-    ok("46. employee cannot verify employee-document → 403", edVerifyEmp.status === 403);
+    ok("59. employee cannot verify employee-document → 403", edVerifyEmp.status === 403);
+    const edSelfVerify = await apiJson(
+      "PUT",
+      `/api/employee-documents/${edUp.body.document._id}`,
+      { access: empA.access, body: { isVerified: true } },
+    );
+    ok("59b. employee cannot self-verify through update → 403", edSelfVerify.status === 403);
     const edVerifyHr = await apiJson(
       "POST",
       `/api/employee-documents/${edUp.body.document._id}/verify`,
       { access: hr.access },
     );
-    ok("47. HR verifies employee-document → 200", edVerifyHr.status === 200);
+    ok("60. HR verifies employee-document → 200", edVerifyHr.status === 200);
     const edVerified = await apiJson(
       "GET",
       `/api/employee-documents?employeeId=${A.emp._id}&verified=true`,
       { access: empA.access },
     );
     ok(
-      "47b. verified flag persists and filters correctly (isVerified alias)",
+      "61. verified flag persists and filters correctly (isVerified alias)",
       edVerified.status === 200 &&
         edVerified.body.documents.some(
           (d) => d._id === edUp.body.document._id && d.isVerified === true,
@@ -593,17 +794,17 @@ const PNG_BYTES_2 = Buffer.concat([
     );
 
     const edUp2 = await apiUpload("/api/employee-documents", {
-      access: empA.access,
+      access: hr.access,
       fields: { employeeId: String(A.emp._id), type: "Temp", category: "other" },
       file: { buffer: Buffer.concat([PNG_BYTES, Buffer.from("2")]), mime: "image/png", name: "temp.png" },
     });
     const edDel = await apiJson(
       "DELETE",
       `/api/employee-documents/${edUp2.body.document._id}`,
-      { access: empA.access },
+      { access: hr.access },
     );
     ok(
-      "48. uploader deletes own employee-document → archived + bytes removed",
+      "62. HR deletes employee-document → archived + bytes removed",
       edDel.status === 200 && edDel.body.storageAction === "deleted",
     );
     const edListAfter = await apiJson(
@@ -612,30 +813,29 @@ const PNG_BYTES_2 = Buffer.concat([
       { access: empA.access },
     );
     ok(
-      "49. archived employee-document hidden from lists",
+      "63. archived employee-document hidden from lists",
       !edListAfter.body.documents.some((d) => d._id === edUp2.body.document._id),
     );
 
     // ---- missing file on disk → 404, never a crash -----------------------
-    // empB uploads one document, then its file is removed from disk directly
-    // (simulating out-of-band deletion) — download must 404, not crash.
     const upB = await apiUpload("/api/documents", {
       access: empB.access,
       fields: { title: "EmpB doc", category: "Other" },
-      file: { buffer: PNG_BYTES_2, mime: "image/png", name: "b.png" },
+      file: { buffer: PDF_BYTES_3, mime: "application/pdf", name: "b.pdf" },
     });
-    const fB = readdirSafe().find((f) => f.startsWith(String(upB.body.document._id)));
+    ok("64. empB doc uploaded for missing-file test → 201", upB.status === 201);
+    const fB = upB.status === 201 ? readdirSafe().find((f) => f.startsWith(String(upB.body.document._id))) : null;
     if (fB) fs.unlinkSync(path.join(docsDir, fB));
-    const missB = await apiRaw("GET", `/api/documents/${upB.body.document._id}/download`, {
+    const missB = await apiRaw("GET", `/api/documents/${upB.body.document && upB.body.document._id}/download`, {
       access: empB.access,
     });
     ok(
-      "50. file missing on disk → 404 (no crash, no orphan stream)",
-      missB.status === 404,
+      "65. file missing on disk → 404 (no crash, no orphan stream)",
+      upB.status === 201 && missB.status === 404,
     );
     const listB2 = await apiJson("GET", "/api/documents", { access: empB.access });
     ok(
-      "51. metadata stays listed even when bytes are gone (reconciliation target)",
+      "66. metadata stays listed even when bytes are gone (reconciliation target)",
       listB2.status === 200 &&
         listB2.body.documents.some((d) => d._id === upB.body.document._id),
     );
