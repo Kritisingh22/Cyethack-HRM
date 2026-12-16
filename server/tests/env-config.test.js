@@ -215,6 +215,16 @@ const weakSecret = loadConfig({
 assert.notEqual(weakSecret.status, 0);
 assert.match(weakSecret.stderr, /JWT_SECRET must be a strong, non-placeholder random secret/);
 
+const productionLocalStorage = loadConfig({
+  NODE_ENV: 'production',
+  MONGODB_URI: ATLAS_URI,
+  JWT_SECRET: ACCESS_SECRET,
+  JWT_REFRESH_SECRET: REFRESH_SECRET,
+  DOCUMENT_STORAGE: 'local',
+});
+assert.notEqual(productionLocalStorage.status, 0);
+assert.match(productionLocalStorage.stderr, /DOCUMENT_STORAGE=local is not permitted in production/);
+
 const reusedSecrets = loadConfig({
   NODE_ENV: 'production',
   MONGODB_URI: ATLAS_URI,
@@ -289,27 +299,30 @@ const R2_ENV = {
   MONGODB_URI: 'mongodb://127.0.0.1:27017/cyethack_hr',
   JWT_SECRET: ACCESS_SECRET,
   JWT_REFRESH_SECRET: REFRESH_SECRET,
-  R2_ACCOUNT_ID: 'b29a44fdcd4267eddaf9ab05be64a347',
+  R2_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
   R2_ACCESS_KEY_ID: 'r2-access-key',
   R2_SECRET_ACCESS_KEY: 'r2-secret-key',
-  R2_BUCKET_NAME: 'cyethackhrstorage',
+  R2_BUCKET_NAME: 'example-hrm-bucket',
   R2_SIGNED_URL_EXPIRY: '300',
 };
-const r2WithBucketPath = parsed(loadConfig({ ...R2_ENV }));
+const r2EndpointIsDerived = parsed(loadConfig({
+  ...R2_ENV,
+  R2_ENDPOINT: 'https://incorrect.example/another-bucket',
+}));
 assert.equal(
-  r2WithBucketPath.R2_ENDPOINT,
-  'https://b29a44fdcd4267eddaf9ab05be64a347.r2.cloudflarestorage.com',
+  r2EndpointIsDerived.R2_ENDPOINT,
+  'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
 );
-assert.equal(r2WithBucketPath.R2_BUCKET_NAME, 'cyethackhrstorage');
-assert.equal(r2WithBucketPath.R2_SIGNED_URL_EXPIRY, 300);
+assert.equal(r2EndpointIsDerived.R2_BUCKET_NAME, 'example-hrm-bucket');
+assert.equal(r2EndpointIsDerived.R2_SIGNED_URL_EXPIRY, 300);
 
 const r2PublicDevUrl = parsed(loadConfig({
   ...R2_ENV,
-  R2_PUBLIC_DEVELOPMENT_URL: 'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
+  R2_PUBLIC_DEVELOPMENT_URL: 'https://example-bucket.r2.dev',
 }));
 assert.equal(
   r2PublicDevUrl.R2_PUBLIC_DEVELOPMENT_URL,
-  'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
+  'https://example-bucket.r2.dev',
 );
 
 console.log('Environment configuration tests passed.');

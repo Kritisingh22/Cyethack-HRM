@@ -15,7 +15,8 @@
 
    Environment variables (backend only — never exposed to React):
      R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
-     R2_BUCKET_NAME, R2_ENDPOINT, R2_REGION, R2_SIGNED_URL_EXPIRY
+     R2_BUCKET_NAME, R2_REGION, R2_SIGNED_URL_EXPIRY.
+   The account-scoped S3 endpoint is derived from R2_ACCOUNT_ID.
 */
 'use strict';
 
@@ -92,9 +93,10 @@ function logOperationFailure(operation, error, diagnostics = {}) {
     bucketName: cfg.R2_BUCKET_NAME || undefined,
     documentId: diagnostics.documentId,
     requestId: diagnostics.requestId,
+    endpoint: diagnostics.endpoint,
     userId: diagnostics.userId,
     userRole: diagnostics.userRole,
-    fileName: diagnostics.fileName,
+    fileExtension: diagnostics.fileExtension,
     fileSize: diagnostics.fileSize,
     httpStatus: Number.isFinite(status) && status ? status : undefined,
     errorName: error && error.name ? error.name : 'Error',
@@ -196,6 +198,11 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
           bucketName: cfg.R2_BUCKET_NAME || undefined,
           documentId: diagnostics && diagnostics.documentId,
           requestId: diagnostics && diagnostics.requestId,
+          endpoint: diagnostics && diagnostics.endpoint,
+          userId: diagnostics && diagnostics.userId,
+          userRole: diagnostics && diagnostics.userRole,
+          fileExtension: diagnostics && diagnostics.fileExtension,
+          fileSize: diagnostics && diagnostics.fileSize,
           errorName: cleanupError.name || 'Error',
           httpStatus: cleanupError.$metadata && cleanupError.$metadata.httpStatusCode,
           errorCode: typeof cleanupError.code === 'string' ? cleanupError.code : undefined,
@@ -242,7 +249,9 @@ async function getObjectStream({ provider, key }) {
 /** Existence check (used by reconciliation; 404s are false, other errors throw). */
 async function objectExists({ provider, key }) {
   if (provider !== 'cloudflare-r2') return false;
-  if (!r2Configured()) return false;
+  if (!r2Configured()) {
+    throw new ApiError(503, 'Cloudflare R2 is not configured; object existence cannot be verified.');
+  }
   try {
     await withRetry(() => client().send(
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safeKey(key) }),

@@ -379,6 +379,17 @@ const pdf = (tag) => Buffer.from(`%PDF-1.4\n${tag}\n%%EOF\n`);
       size: 1,
       uploadStatus: "active",
     });
+    const r2UnknownDoc = await DocumentModel.create({
+      title: "R2 check unavailable",
+      category: "Other",
+      visibility: "private",
+      storageKey: "r2-check-unavailable",
+      storageProvider: "cloudflare-r2",
+      originalName: "r2-check.pdf",
+      mimeType: "application/pdf",
+      size: 1,
+      uploadStatus: "active",
+    });
 
     const specs = [
       { name: "Document", model: DocumentModel, keyField: "storageKey", statusField: "uploadStatus" },
@@ -409,6 +420,29 @@ const pdf = (tag) => Buffer.from(`%PDF-1.4\n${tag}\n%%EOF\n`);
         fixedReport.trashed >= 1 &&
         fake.state.files.get("fake-orphan-1").trashed === true &&
         fake.state.files.get("fake-unmarked").trashed === false,
+    );
+    const storageService = require("../services/storage");
+    const originalObjectExists = storageService.objectExists;
+    storageService.objectExists = async () => {
+      throw new ApiError(503, "R2 connection unavailable");
+    };
+    let unavailableReport;
+    try {
+      unavailableReport = await reconcileOnce({
+        drive: fake,
+        specs,
+        fixMissing: true,
+        log: silent,
+      });
+    } finally {
+      storageService.objectExists = originalObjectExists;
+    }
+    const r2UnknownAfter = await DocumentModel.findById(r2UnknownDoc._id).select("uploadStatus");
+    ok(
+      "D13d. R2 check errors are reported, not marked as missing",
+      unavailableReport.errors.some((entry) => entry.label === `Document/${String(r2UnknownDoc._id)}`) &&
+        !unavailableReport.ghosts.some((entry) => entry.label === `Document/${String(r2UnknownDoc._id)}`) &&
+        r2UnknownAfter.uploadStatus === "active",
     );
 
     // ---- D14: retry / error mapping primitives ---------------------------

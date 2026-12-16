@@ -3,7 +3,7 @@
 process.env.NODE_ENV = 'test';
 require('./test-env');
 process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/cyethack_r2_unit_test';
-process.env.R2_ACCOUNT_ID = 'b29a44fdcd4267eddaf9ab05be64a347';
+process.env.R2_ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 process.env.R2_ACCESS_KEY_ID = 'test-access';
 process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
 process.env.R2_BUCKET_NAME = 'test-bucket';
@@ -41,6 +41,18 @@ async function main() {
   await r2.getObjectStream({ provider: 'cloudflare-r2', key });
   await r2.removeObject({ provider: 'cloudflare-r2', key });
   r2.__test.resetClient();
+
+  const cfg = require('../config/env');
+  const accessKeyId = cfg.R2_ACCESS_KEY_ID;
+  cfg.R2_ACCESS_KEY_ID = '';
+  try {
+    await assert.rejects(
+      r2.objectExists({ provider: 'cloudflare-r2', key }),
+      (error) => error.statusCode === 503,
+    );
+  } finally {
+    cfg.R2_ACCESS_KEY_ID = accessKeyId;
+  }
 
   const url = await r2.getSignedDownloadUrl({
     key,
