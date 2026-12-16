@@ -8,7 +8,11 @@ const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
-const { contentDisposition } = require('../utils/contentDisposition');
+const {
+  resolveDocumentStream,
+  requireStoredObject,
+  sendDocumentStream,
+} = require('../utils/documentStream');
 const { bytesMatchDeclared, extensionOf } = require('../middleware/upload');
 const cfg = require('../config/env');
 const {
@@ -256,29 +260,19 @@ exports.download = catchAsync(async (req, res) => {
   }
 
   const provider = document.storageProvider || 'cloudflare-r2';
-  let result;
-  try {
-    result = await getObjectStream({ provider, key: document.storageKey });
-  } catch (e) {
-    if (e instanceof ApiError && e.statusCode === 404) {
-      document.uploadStatus = 'missing';
-      await document.save().catch(() => {});
-    }
-    throw e;
-  }
+  const result = await resolveDocumentStream({
+    getObjectStream,
+    provider,
+    key: document.storageKey,
+    doc: document,
+    req,
+  });
 
-  res.setHeader('Content-Type', document.mimeType || 'application/octet-stream');
-  if (document.size) res.setHeader('Content-Length', String(document.size));
   const wantsAttachment =
     req.query.download === '1' ||
     req.query.disposition === 'attachment' ||
     (req.query.inline !== '1' && req.query.disposition !== 'inline');
-  res.setHeader('Content-Disposition', contentDisposition(document.originalName, wantsAttachment));
-  result.stream.on('error', (err) => {
-    console.error('[employee-documents] stream failed:', err.message);
-    res.destroy();
-  });
-  result.stream.pipe(res);
+  sendDocumentStream(req, res, document, result, { attachment: wantsAttachment });
 });
 
 exports.update = catchAsync(async (req, res) => {
@@ -453,14 +447,11 @@ exports.view = catchAsync(async (req, res) => {
 
   // Neither presigned URLs nor redirects verify the stored object — check
   // storage first so a missing object returns a clean 404 and gets flagged.
-  if (!(await objectExists({ provider, key: document.storageKey }))) {
-    document.uploadStatus = 'missing';
-    await document.save().catch(() => {});
-    throw ApiError.notFound('File is missing in storage.');
-  }
+  await requireStoredObject({ objectExists, provider, key: document.storageKey, doc: document, req });
 
   if (provider !== 'cloudflare-r2') {
     const qs = wantsAttachment ? '?download=1' : '?inline=1';
+    res.setHeader('Cache-Control', 'private, no-store');
     return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(document._id))}/download${qs}`);
   }
 
@@ -470,6 +461,7 @@ exports.view = catchAsync(async (req, res) => {
     filename: document.originalName,
     contentType: document.mimeType || 'application/octet-stream',
   });
+  res.setHeader('Cache-Control', 'private, no-store');
   return res.json({
     url,
     provider: 'cloudflare-r2',

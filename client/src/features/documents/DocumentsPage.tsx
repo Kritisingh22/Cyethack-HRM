@@ -22,6 +22,7 @@ import { isApiSession } from '@/api/client';
 import {
   documentErrorMessage,
   downloadDocument,
+  downloadErrorMessage,
   fetchDocumentEmployeeOptions,
   openDocumentView,
   type DocumentEmployeeOption,
@@ -611,7 +612,11 @@ export function DocumentsPage() {
         toast(`"${d.name}" deleted.`, 'success');
       }
     } catch (err) {
-      toast(documentErrorMessage(err), 'error');
+      const message =
+        key === 'open' || key === 'download'
+          ? downloadErrorMessage(err)
+          : documentErrorMessage(err);
+      toast(message, 'error');
     } finally {
       setBusyAction(null);
     }

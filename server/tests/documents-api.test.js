@@ -23,6 +23,7 @@ process.env.UPLOAD_RATE_MAX = "1000";
 
 const fs = require("fs");
 const path = require("path");
+const { Readable } = require("stream");
 const jwt = require("jsonwebtoken");
 const { MongoMemoryServer } = require("mongodb-memory-server");
 
@@ -213,6 +214,13 @@ const PNG_BYTES_2 = Buffer.concat([
     ok(
       "4. owner downloads own document → 200 with exact bytes",
       dlA.status === 200 && dlA.buffer.equals(PDF_BYTES),
+    );
+    ok(
+      "4b. download sends real Content-Length, no-store cache and nosniff",
+      dlA.status === 200 &&
+        Number(dlA.headers.get("content-length")) === PDF_BYTES.length &&
+        (dlA.headers.get("cache-control") || "").includes("no-store") &&
+        (dlA.headers.get("x-content-type-options") || "").toLowerCase() === "nosniff",
     );
     ok(
       "5. inline by default + pdf content-type + safe filename header",
@@ -829,9 +837,19 @@ const PNG_BYTES_2 = Buffer.concat([
     const missB = await apiRaw("GET", `/api/documents/${upB.body.document && upB.body.document._id}/download`, {
       access: empB.access,
     });
+    let missBody = {};
+    try {
+      missBody = JSON.parse(missB.buffer.toString("utf8"));
+    } catch {
+      missBody = {};
+    }
     ok(
-      "65. file missing on disk → 404 (no crash, no orphan stream)",
-      upB.status === 201 && missB.status === 404,
+      "65. file missing on disk → 404 JSON (never a 200 with a broken body)",
+      upB.status === 201 &&
+        missB.status === 404 &&
+        (missB.headers.get("content-type") || "").includes("application/json") &&
+        (missB.headers.get("content-disposition") || "") === "" &&
+        missBody.message === "The file is no longer available in storage.",
     );
     const listB2 = await apiJson("GET", "/api/documents", { access: empB.access });
     ok(
@@ -839,6 +857,77 @@ const PNG_BYTES_2 = Buffer.concat([
       listB2.status === 200 &&
         listB2.body.documents.some((d) => d._id === upB.body.document._id),
     );
+
+    // ---- mid-stream error: logged, connection torn down, server stays up ----
+    const streamUpload = await apiUpload("/api/documents", {
+      access: empA.access,
+      fields: { title: "Stream failure doc", category: "Other" },
+      file: {
+        buffer: Buffer.from("%PDF-1.4\nstream-failure-test\n%%EOF\n"),
+        mime: "application/pdf",
+        name: "stream-failure.pdf",
+      },
+    });
+    const streamDocId = streamUpload.body.document && streamUpload.body.document._id;
+    const streamLogs = [];
+    const originalConsoleError = console.error;
+    const originalCreateReadStream = fs.createReadStream;
+    let injectedStreamError = false;
+    fs.createReadStream = function patchedCreateReadStream(file, options) {
+      if (!injectedStreamError && String(file).includes(String(streamDocId))) {
+        injectedStreamError = true;
+        let sentChunk = false;
+        return new Readable({
+          read() {
+            if (!sentChunk) {
+              sentChunk = true;
+              this.push(PDF_BYTES.subarray(0, 8));
+            } else {
+              this.destroy(new Error("simulated mid-stream failure"));
+            }
+          },
+        });
+      }
+      return originalCreateReadStream.call(fs, file, options);
+    };
+    console.error = (...args) => {
+      streamLogs.push(args.map((value) => (typeof value === "string" ? value : String(value))).join(" "));
+    };
+    try {
+      const streamRes = await fetch(BASE + `/api/documents/${streamDocId}/download`, {
+        headers: { Authorization: "Bearer " + empA.access },
+      }).catch(() => null);
+      if (streamRes) await streamRes.arrayBuffer().catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } finally {
+      fs.createReadStream = originalCreateReadStream;
+      console.error = originalConsoleError;
+    }
+    const streamFailure = streamLogs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry && entry.event === "document.stream.failed");
+    ok(
+      "67. mid-stream failure is logged with documentId/requestId",
+      streamUpload.status === 201 &&
+        injectedStreamError &&
+        !!streamFailure &&
+        String(streamFailure.documentId) === String(streamDocId) &&
+        !!streamFailure.requestId &&
+        streamFailure.errorName === "Error" &&
+        /simulated mid-stream failure/.test(streamFailure.errorMessage || ""),
+    );
+    const alive = await apiJson("GET", "/api/documents", { access: empA.access });
+    ok("68. server stays up after a mid-stream download failure", alive.status === 200);
+    const crossAfter = await apiRaw("GET", `/api/documents/${docA._id}/download`, {
+      access: empB.access,
+    });
+    ok("69. employee still gets 403 on another employee's document", crossAfter.status === 403);
   } finally {
     await new Promise((r) => server.close(r));
     await disconnectDB();

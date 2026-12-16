@@ -39,10 +39,23 @@ if (cfg.isProd && !DIST_EXISTS) {
 }
 
 // ---- Compression (gzip/brotli) ----
-// Compresses all responses where the client advertises Accept-Encoding:
+// Compresses most responses where the client advertises Accept-Encoding:
 // gzip, deflate, or br (brotli). Critical for the ~600 KiB JS bundle and
 // hashed assets on Render's free tier.
-app.use(compression());
+//
+// Document downloads are never compressed: compressed bytes combined with a
+// fixed Content-Length can leave the browser with a truncated/unusable file
+// after the 200 headers are already sent. The filter rejects any response
+// carrying Content-Disposition and any GET targeting a download/PDF route
+// (the filter runs before the controller writes that header).
+const DOCUMENT_DOWNLOAD_PATH = /\/(?:download|pdf)$/i;
+app.use(compression({
+  filter: (req, res) => {
+    if (res.getHeader('Content-Disposition')) return false;
+    if (req.method === 'GET' && DOCUMENT_DOWNLOAD_PATH.test(req.path || '')) return false;
+    return compression.filter(req, res);
+  },
+}));
 
 // ---- /health — instant liveness response, no DB calls or rate limiting ----
 // Used by external keep-alive pingers to stop Render's free-tier instance

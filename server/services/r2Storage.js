@@ -5,7 +5,8 @@
 
      putObject({key, buffer, contentType, originalName, appProperties})
        → { provider: 'cloudflare-r2', key, size, checksum, url }
-     getObjectStream({provider, key}) → { stream }
+     getObjectStream({provider, key})
+        → { stream, contentLength, contentType }
      objectExists({provider, key}) → boolean
      removeObject({provider, key}) → { removed, mode }
 
@@ -120,6 +121,18 @@ function client() {
         accessKeyId: cfg.R2_ACCESS_KEY_ID,
         secretAccessKey: cfg.R2_SECRET_ACCESS_KEY,
       },
+      // Recent AWS SDK v3 releases add/validate CRC32 checksums that R2 does
+      // not support; a checksum failure can break the body stream after the
+      // 200 headers have already been sent. Only calculate/validate when the
+      // operation actually requires it.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+      // withRetry() in this module already retries transient failures.
+      maxAttempts: 1,
+      requestHandler: {
+        connectionTimeout: 5000,
+        requestTimeout: 30000,
+      },
       // Force path-style addressing for R2 compatibility (SDK v3 option name).
       forcePathStyle: true,
     });
@@ -217,27 +230,35 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   };
 }
 
-/** Readable stream of the stored bytes. Missing files → 404 ApiError. */
+/**
+ * Readable stream of the stored bytes. Missing files → 404 ApiError.
+ *
+ * A single GetObject is used (no HeadObject first): a second round trip can
+ * fail after the controller has started writing headers, and the SDK may then
+ * emit a broken 200 response. GetObject itself returns NoSuchKey/404, which we
+ * map to a clean ApiError before any response is written.
+ */
 async function getObjectStream({ provider, key }) {
   if (provider !== 'cloudflare-r2') throw new ApiError(400, 'Unsupported storage provider.');
   if (!r2Configured()) throw new ApiError(503, 'Document storage is not configured on the server.');
 
   const safe = safeKey(key);
 
-  // Verify existence first so we can return a clean 404.
+  let res;
   try {
-    await withRetry(() => client().send(
-      new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
+    res = await withRetry(() => client().send(
+      new GetObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
     ));
-  } catch (e) {
-    if (isNotFound(e)) throw ApiError.notFound('File is missing in storage.');
-    throw e;
+  } catch (error) {
+    if (isNotFound(error)) throw ApiError.notFound('File is missing in storage.');
+    throw error;
   }
 
-  const res = await withRetry(() => client().send(
-    new GetObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
-  ));
-  return { stream: res.Body };
+  return {
+    stream: res.Body,
+    contentLength: res.ContentLength,
+    contentType: res.ContentType,
+  };
 }
 
 /** Existence check (used by reconciliation; 404s are false, other errors throw). */

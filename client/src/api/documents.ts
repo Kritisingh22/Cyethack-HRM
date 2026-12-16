@@ -82,6 +82,43 @@ function filenameFromHeader(header: string | null): string | null {
   return plain ? plain[1] : null;
 }
 
+/**
+ * Turn a `/download` response into a validated blob. A 200 response can
+ * still be an error body (JSON) or an empty stream; never save either.
+ */
+async function blobFromResponse(
+  res: Response,
+  fallbackId: string,
+  opts: { fallbackName?: string } = {},
+): Promise<DocumentBlob> {
+  const contentType = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  if (contentType === 'application/json') {
+    let message = 'The server returned an error instead of the document file.';
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      if (typeof body?.message === 'string' && body.message) message = body.message;
+      else if (typeof body?.error === 'string' && body.error) message = body.error;
+    } catch {
+      /* keep the readable default */
+    }
+    throw new Error(message);
+  }
+
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) {
+    throw new Error('The downloaded document is empty. Please try again.');
+  }
+
+  return {
+    blob,
+    filename:
+      filenameFromHeader(res.headers.get('Content-Disposition')) ??
+      opts.fallbackName ??
+      `document-${fallbackId}`,
+    mimeType: contentType || blob.type || 'application/octet-stream',
+  };
+}
+
 /** Fetch one stored document (inline for viewing, attachment for saving). */
 export async function fetchDocumentBlob(
   id: string,
@@ -92,13 +129,7 @@ export async function fetchDocumentBlob(
   const res = await apiRequest(`${base}/${encodeURIComponent(id)}/download${qs}`, {
     cache: 'no-store',
   });
-  const blob = await res.blob();
-  return {
-    blob,
-    filename:
-      filenameFromHeader(res.headers.get('Content-Disposition')) ?? opts.fallbackName ?? `document-${id}`,
-    mimeType: res.headers.get('Content-Type') ?? blob.type ?? 'application/octet-stream',
-  };
+  return blobFromResponse(res, id, { fallbackName: opts.fallbackName });
 }
 
 /** Fetch one stored document by its public reference (DOC-YYYY-NNNNNN). */
@@ -110,13 +141,7 @@ export async function fetchDocumentByReference(
   const res = await apiRequest(`/api/documents/reference/${encodeURIComponent(referenceId)}/download${qs}`, {
     cache: 'no-store',
   });
-  const blob = await res.blob();
-  return {
-    blob,
-    filename:
-      filenameFromHeader(res.headers.get('Content-Disposition')) ?? opts.fallbackName ?? `document-${referenceId}`,
-    mimeType: res.headers.get('Content-Type') ?? blob.type ?? 'application/octet-stream',
-  };
+  return blobFromResponse(res, referenceId, { fallbackName: opts.fallbackName });
 }
 
 /** Open a URL in a new tab without exposing the opener; returns false when blocked. */
@@ -131,26 +156,38 @@ function openInNewTab(url: string): boolean {
   return true;
 }
 
-/** Open a stored document inline in a new tab (blob URL — never a Drive link). */
+/** Open a blank tab synchronously (during the click) without an opener. */
+function openBlankTab(): Window | null {
+  let win: Window | null = null;
+  try {
+    win = window.open('', '_blank');
+  } catch {
+    win = null;
+  }
+  if (!win) return null;
+  try {
+    win.opener = null;
+  } catch {
+    /* ignore */
+  }
+  return win;
+}
+
+function closeTab(win: Window | null): void {
+  if (!win) return;
+  try {
+    if (!win.closed) win.close();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Open a stored document inline in a new tab (never a Drive link). */
 export async function openDocument(
   id: string,
   fallbackNameOrOpts?: string | DocumentActionOptions,
 ): Promise<void> {
-  const opts: DocumentActionOptions =
-    typeof fallbackNameOrOpts === 'string'
-      ? { fallbackName: fallbackNameOrOpts }
-      : fallbackNameOrOpts ?? {};
-  const { blob } = await fetchDocumentBlob(id, {
-    endpoint: opts.endpoint,
-    fallbackName: opts.fallbackName,
-  });
-  const url = URL.createObjectURL(blob);
-  if (!openInNewTab(url)) {
-    URL.revokeObjectURL(url);
-    throw new Error('The browser blocked the new tab — allow pop-ups to open documents.');
-  }
-  // give the new tab a moment to load before releasing the object URL
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  await openDocumentView(id, fallbackNameOrOpts);
 }
 
 export interface DocumentViewUrl {
@@ -187,6 +224,11 @@ export async function fetchDocumentViewUrl(
   const res = await apiRequest(`${base}/${encodeURIComponent(id)}/view${qs}`, {
     cache: 'no-store',
   });
+  const contentType = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  if (contentType && contentType !== 'application/json') {
+    // A non-R2 /view redirect can resolve to raw file bytes instead of JSON.
+    throw new Error('The server did not return a presigned document URL.');
+  }
   return (await res.json()) as DocumentViewUrl;
 }
 
@@ -222,12 +264,16 @@ function triggerUrlDownload(url: string, filename?: string): void {
  */
 export async function downloadDocument(
   id: string,
-  opts: Pick<DocumentActionOptions, 'endpoint' | 'fallbackName'> = {},
+  fallbackNameOrOpts?: string | Pick<DocumentActionOptions, 'endpoint' | 'fallbackName'>,
 ): Promise<void> {
+  const opts =
+    typeof fallbackNameOrOpts === 'string'
+      ? { fallbackName: fallbackNameOrOpts }
+      : fallbackNameOrOpts ?? {};
   const endpoint = opts.endpoint ?? 'documents';
   try {
     const signed = await fetchDocumentViewUrl(id, { endpoint, download: true });
-    if (signed?.url) {
+    if (signed?.provider === 'cloudflare-r2' && signed.url) {
       triggerUrlDownload(signed.url, signed.filename || opts.fallbackName);
       return;
     }
@@ -266,10 +312,19 @@ export async function openDocumentView(
     return { kind: 'downloaded', filename: fallbackName || 'document', reason: 'office' };
   }
 
+  // Open a blank tab synchronously, while still inside the click handler.
+  // window.open after an await is commonly blocked as a popup.
+  const blankTab = openBlankTab();
+
   try {
     const view = await fetchDocumentViewUrl(id, { endpoint });
     if (!view?.url) throw new Error('No document URL returned.');
-    if (!openInNewTab(view.url)) {
+    if (view.provider !== 'cloudflare-r2') {
+      throw new Error('The server did not return a presigned document URL.');
+    }
+    if (blankTab && !blankTab.closed) {
+      blankTab.location.href = view.url;
+    } else if (!openInNewTab(view.url)) {
       throw new Error('The browser blocked the new tab — allow pop-ups to open documents.');
     }
     return { kind: 'opened', filename: view.filename || fallbackName || 'document' };
@@ -277,17 +332,24 @@ export async function openDocumentView(
     /* Popup blocked or presigned failure: fall back to the authenticated blob. */
   }
 
-  const { blob, filename } = await fetchDocumentBlob(id, {
-    endpoint,
-    fallbackName,
-  });
-  const url = URL.createObjectURL(blob);
-  if (!openInNewTab(url)) {
-    URL.revokeObjectURL(url);
-    throw new Error('The browser blocked the new tab — allow pop-ups to open documents.');
+  try {
+    const { blob, filename } = await fetchDocumentBlob(id, {
+      endpoint,
+      fallbackName,
+    });
+    const url = URL.createObjectURL(blob);
+    if (blankTab && !blankTab.closed) {
+      blankTab.location.href = url;
+    } else if (!openInNewTab(url)) {
+      URL.revokeObjectURL(url);
+      throw new Error('The browser blocked the new tab — allow pop-ups to open documents.');
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { kind: 'opened', filename };
+  } catch (error) {
+    closeTab(blankTab);
+    throw error;
   }
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return { kind: 'opened', filename };
 }
 
 /** Archive/delete one register document (server enforces documents:delete). */
@@ -306,4 +368,18 @@ export function documentErrorMessage(err: unknown): string {
   }
   if (err instanceof Error && err.message) return err.message;
   return 'The document could not be prepared — please try again.';
+}
+
+/** Human error text for open/download actions (clear toast copy). */
+export function downloadErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401) return 'Your session expired — sign in again to open or download documents.';
+    if (err.status === 403) return 'No access — you do not have permission to view or download this document.';
+    if (err.status === 404) return 'File missing in storage — the uploaded file could not be found on the server.';
+    return 'Could not download, try again';
+  }
+  if (err instanceof Error && err.message && !/failed to fetch|networkerror|load failed/i.test(err.message)) {
+    return err.message;
+  }
+  return 'Could not download, try again';
 }

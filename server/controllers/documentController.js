@@ -31,7 +31,11 @@ const {
   objectExists,
 } = require("../services/storage");
 const { bytesMatchDeclared, extensionOf } = require("../middleware/upload");
-const { contentDisposition } = require("../utils/contentDisposition");
+const {
+  resolveDocumentStream,
+  requireStoredObject,
+  sendDocumentStream,
+} = require("../utils/documentStream");
 const {
   companyScopeFilter,
   personalScopeFilter,
@@ -77,12 +81,6 @@ function slugName(name) {
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function streamDocument(res, doc) {
-  res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
-  if (doc.size) res.setHeader("Content-Length", String(doc.size));
-  res.setHeader("Content-Disposition", contentDisposition(doc.originalName, true));
 }
 
 /** Shared permission guard for read/download/view endpoints. */
@@ -410,6 +408,8 @@ exports.download = catchAsync(async (req, res) => {
 
   // Signed-URL fast path (R2 only) — no bytes pass through the app server.
   if (provider === R2_PROVIDER && req.query.redirect === "1") {
+    // Never hand out a URL for an object that is already gone.
+    await requireStoredObject({ objectExists, provider, key: doc.storageKey, doc, req });
     const url = await signedUrlFor(doc, attachment ? "attachment" : "inline");
     logAudit(req, {
       action: "document.download",
@@ -417,29 +417,20 @@ exports.download = catchAsync(async (req, res) => {
       targetId: doc._id,
       description: `Issued short-lived download URL for ${doc.referenceId || doc.title}`,
     });
+    res.setHeader("Cache-Control", "private, no-store");
     return res.redirect(302, url);
   }
 
-  let result;
-  try {
-    result = await getObjectStream({ provider, key: doc.storageKey });
-  } catch (e) {
-    if (e instanceof ApiError && e.statusCode === 404) {
-      // The bytes are gone (removed outside the app) — flag for reconciliation.
-      doc.uploadStatus = "missing";
-      await doc.save().catch(() => {});
-    }
-    throw e;
-  }
-
-  res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
-  if (doc.size) res.setHeader("Content-Length", String(doc.size));
-  res.setHeader("Content-Disposition", contentDisposition(doc.originalName, attachment));
-  result.stream.on("error", (err) => {
-    console.error("[documents] stream failed:", err.message);
-    res.destroy();
+  // Resolve the stream before writing any header: storage failures must be a
+  // clean JSON error, never a 200 with a broken body.
+  const result = await resolveDocumentStream({
+    getObjectStream,
+    provider,
+    key: doc.storageKey,
+    doc,
+    req,
   });
-  result.stream.pipe(res);
+  sendDocumentStream(req, res, doc, result, { attachment });
 });
 
 /* GET /api/documents/:id/view
@@ -459,17 +450,14 @@ exports.view = catchAsync(async (req, res) => {
 
   // Neither presigned URLs nor redirects verify the stored object — check
   // storage first so a missing object returns a clean 404 and gets flagged.
-  if (!(await objectExists({ provider, key: doc.storageKey }))) {
-    doc.uploadStatus = "missing";
-    await doc.save().catch(() => {});
-    throw ApiError.notFound("File is missing in storage.");
-  }
+  await requireStoredObject({ objectExists, provider, key: doc.storageKey, doc, req });
 
   if (provider !== R2_PROVIDER) {
     // Legacy provider (local/Drive): there is no public URL seam, so stream
     // the bytes inline through the authenticated endpoint instead.
     const qs = req.query.download === "1" ? "?download=1" : "";
     res.setHeader("X-Document-Provider", provider);
+    res.setHeader("Cache-Control", "private, no-store");
     return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(doc._id))}/download${qs}`);
   }
 
@@ -478,6 +466,7 @@ exports.view = catchAsync(async (req, res) => {
     req.query.download === "1" || req.query.disposition === "attachment";
   const disposition = wantsAttachment ? "attachment" : "inline";
   const url = await signedUrlFor(doc, disposition);
+  res.setHeader("Cache-Control", "private, no-store");
 
   logAudit(req, {
     action: "document.view",
@@ -524,26 +513,16 @@ exports.downloadByReference = catchAsync(async (req, res) => {
   }
 
   const provider = doc.storageProvider || "cloudflare-r2";
-  let result;
-  try {
-    result = await getObjectStream({ provider, key: doc.storageKey });
-  } catch (e) {
-    if (e instanceof ApiError && e.statusCode === 404) {
-      doc.uploadStatus = "missing";
-      await doc.save().catch(() => {});
-    }
-    throw e;
-  }
+  const result = await resolveDocumentStream({
+    getObjectStream,
+    provider,
+    key: doc.storageKey,
+    doc,
+    req,
+  });
 
   const attachment = req.query.download !== "0";
-  res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
-  if (doc.size) res.setHeader("Content-Length", String(doc.size));
-  res.setHeader("Content-Disposition", contentDisposition(doc.originalName, attachment));
-  result.stream.on("error", (err) => {
-    console.error("[documents] stream failed:", err.message);
-    res.destroy();
-  });
-  result.stream.pipe(res);
+  sendDocumentStream(req, res, doc, result, { attachment });
 });
 
 /* DELETE /api/documents/:id  (documents:delete) — archive; retained

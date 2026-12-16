@@ -12,7 +12,7 @@
  *
  * All providers expose the same four operations:
  *   putObject({key, buffer, contentType, originalName, appProperties})
- *   getObjectStream({provider, key})      → { stream }
+ *   getObjectStream({provider, key})      → { stream, contentLength, contentType }
  *   objectExists({provider, key})         → boolean
  *   removeObject({provider, key})         → { removed, mode }
  *
@@ -142,14 +142,30 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
 async function getObjectStream({ provider, key }) {
   if (provider === 'google-drive') {
     if (!driveConfigured()) throw new ApiError(503, 'Document storage is not configured on the server.');
-    return { stream: await driveModule().getFileStream(key) };
+    // Drive's media stream does not expose a reliable length; the controller
+    // simply omits Content-Length in that case.
+    return {
+      stream: await driveModule().getFileStream(key),
+      contentLength: undefined,
+      contentType: undefined,
+    };
   }
   if (provider === 'cloudflare-r2') {
     return r2.getObjectStream({ provider, key });
   }
   const full = filePath(key);
-  if (!fs.existsSync(full)) throw ApiError.notFound('File is missing on the server.');
-  return { stream: fs.createReadStream(full) };
+  let stat;
+  try {
+    stat = await fs.promises.stat(full);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') throw ApiError.notFound('File is missing on the server.');
+    throw error;
+  }
+  return {
+    stream: fs.createReadStream(full),
+    contentLength: stat.size,
+    contentType: undefined,
+  };
 }
 
 /** Existence check (used by reconciliation; 404s are false, other errors throw). */

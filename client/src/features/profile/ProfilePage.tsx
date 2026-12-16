@@ -19,7 +19,7 @@ import { clampPct, money, pct } from '@/lib/format';
 import { PROFESSIONAL_TAX, salaryBreakdown } from '@/lib/payroll';
 import { apiRequest, isApiSession } from '@/api/client';
 import { apiUpload } from '@/api/services/http';
-import { downloadDocument, documentErrorMessage, openDocumentView } from '@/api/documents';
+import { downloadDocument, documentErrorMessage, downloadErrorMessage, openDocumentView } from '@/api/documents';
 import { mapDocument } from '@/api/realMap';
 import { employeeObjId } from '@/store/apiBridge';
 import type { DocumentRecord } from '@/types';
@@ -119,7 +119,7 @@ export function ProfilePage() {
         toast('Word/Excel files download instead of opening in the browser.', 'info');
       }
     } catch (err) {
-      toast(documentErrorMessage(err), 'error');
+      toast(downloadErrorMessage(err), 'error');
     } finally {
       setDocAction(null);
     }
@@ -134,7 +134,7 @@ export function ProfilePage() {
         fallbackName: doc.name,
       });
     } catch (err) {
-      toast(documentErrorMessage(err), 'error');
+      toast(downloadErrorMessage(err), 'error');
     } finally {
       setDocAction(null);
     }

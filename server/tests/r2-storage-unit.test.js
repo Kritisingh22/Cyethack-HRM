@@ -23,7 +23,9 @@ async function main() {
     async send(command) {
       sent.push(command);
       if (command.constructor.name === 'HeadObjectCommand') return { ContentLength: 4 };
-      if (command.constructor.name === 'GetObjectCommand') return { Body: 'stream' };
+      if (command.constructor.name === 'GetObjectCommand') {
+        return { Body: 'stream', ContentLength: 12, ContentType: 'text/plain' };
+      }
       return {};
     },
   });
@@ -38,8 +40,32 @@ async function main() {
   assert.equal(put.size, 4);
 
   assert.equal(await r2.objectExists({ provider: 'cloudflare-r2', key }), true);
-  await r2.getObjectStream({ provider: 'cloudflare-r2', key });
+  sent.length = 0;
+  const streamed = await r2.getObjectStream({ provider: 'cloudflare-r2', key });
+  assert.equal(streamed.stream, 'stream');
+  assert.equal(streamed.contentLength, 12);
+  assert.equal(streamed.contentType, 'text/plain');
+  assert.deepEqual(
+    sent.map((command) => command.constructor.name),
+    ['GetObjectCommand'],
+  );
   await r2.removeObject({ provider: 'cloudflare-r2', key });
+
+  r2.__test.setClient({
+    async send(command) {
+      if (command.constructor.name === 'GetObjectCommand') {
+        const missing = new Error('The specified key does not exist.');
+        missing.name = 'NoSuchKey';
+        missing.$metadata = { httpStatusCode: 404 };
+        throw missing;
+      }
+      return {};
+    },
+  });
+  await assert.rejects(
+    r2.getObjectStream({ provider: 'cloudflare-r2', key }),
+    (error) => error.statusCode === 404 && /File is missing in storage/.test(error.message),
+  );
   r2.__test.resetClient();
 
   const cfg = require('../config/env');

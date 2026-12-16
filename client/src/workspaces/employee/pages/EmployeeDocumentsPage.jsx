@@ -3,8 +3,8 @@ import React, { useState } from 'react';
 import { Card, DataTable, useToast } from 'ui';
 import { useList } from '../../../hooks/useList';
 import {
-  documentErrorMessage,
   downloadDocument,
+  downloadErrorMessage,
   openDocumentView,
 } from '../../../api/documents';
 
@@ -29,7 +29,7 @@ export default function EmployeeDocumentsPage() {
         toast.success('Word/Excel files download instead of opening in the browser.');
       }
     } catch (e) {
-      toast.error(documentErrorMessage(e));
+      toast.error(downloadErrorMessage(e));
     } finally {
       setBusyAction(null);
     }
@@ -44,7 +44,7 @@ export default function EmployeeDocumentsPage() {
         fallbackName: fallbackName(doc),
       });
     } catch (e) {
-      toast.error(documentErrorMessage(e));
+      toast.error(downloadErrorMessage(e));
     } finally {
       setBusyAction(null);
     }
