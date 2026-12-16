@@ -463,7 +463,7 @@ const DEMO_MODE = boolean('DEMO_MODE', false);
 if (isProd && (DEMO_MODE || FORCE_SEED)) {
   throw new Error('Demo seeding and forced seeding are not permitted in production.');
 }
-const R2_ACCOUNT_ID = value('R2_ACCOUNT_ID', '').toLowerCase();
+const R2_ACCOUNT_ID = value('R2_ACCOUNT_ID', '');
 if (R2_ACCOUNT_ID && !/^[a-f0-9]{32}$/i.test(R2_ACCOUNT_ID)) {
   throw new Error('R2_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID.');
 }
@@ -471,7 +471,6 @@ const R2_BUCKET_NAME = value('R2_BUCKET_NAME', '');
 if (R2_BUCKET_NAME && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(R2_BUCKET_NAME)) {
   throw new Error('R2_BUCKET_NAME must be a valid lowercase Cloudflare R2 bucket name.');
 }
-// The SDK adds the bucket path itself when forcePathStyle is enabled.
 const R2_ENDPOINT = R2_ACCOUNT_ID
   ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
   : '';

@@ -498,8 +498,7 @@ export async function apiUploadWithProgress<T>(
   path: string,
   form: FormData,
   onProgress?: (percent: number) => void,
-  expectedStatus?: number,
-): Promise<T | undefined> {
+): Promise<T> {
   const session = readSession();
   if (!session || session.source !== 'api') {
     throw new ApiError(401, 'Sign in with your work account to open official documents.');
@@ -520,7 +519,6 @@ export async function apiUploadWithProgress<T>(
       const xhr = new XMLHttpRequest();
       xhr.open('POST', apiPath(path));
       xhr.withCredentials = true;
-      xhr.timeout = 300_000;
       xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
       xhr.upload.onprogress = (event) => {
         if (!onProgress || !event.lengthComputable || !event.total) return;
@@ -532,16 +530,10 @@ export async function apiUploadWithProgress<T>(
         reject(
           new ApiError(
             0,
-            'The upload could not be confirmed because the connection was interrupted. Refresh the document list before retrying.',
+            'The HR server is unreachable. Check that it is running and try again.',
           ),
         );
-      xhr.ontimeout = () =>
-        reject(
-          new ApiError(
-            0,
-            'The upload could not be confirmed because the connection timed out. Refresh the document list before retrying.',
-          ),
-        );
+      xhr.ontimeout = () => reject(new ApiError(0, 'The upload timed out. Please try again.'));
       xhr.send(form);
     });
 
@@ -563,18 +555,12 @@ export async function apiUploadWithProgress<T>(
       }),
     );
   }
-  if (expectedStatus !== undefined && result.status !== expectedStatus) {
-    throw new ApiError(
-      502,
-      'The server returned an unexpected status for this upload. Check the document list before retrying.',
-    );
-  }
 
   onProgress?.(100);
   try {
     return JSON.parse(result.text) as T;
   } catch {
-    return undefined;
+    return undefined as T;
   }
 }
 

@@ -40,7 +40,7 @@ async function main() {
         storageBucket: 'test-bucket',
         documentId: 'document-123',
         user: { _id: 'user-123', role: 'HR' },
-        uploadContext: { originalName: 'employee-confidential-policy.pdf', mimeType: 'application/pdf' },
+        uploadContext: { originalName: 'policy.pdf', mimeType: 'application/pdf' },
       },
       response,
       () => {},
@@ -58,9 +58,7 @@ async function main() {
     assert.equal(log.documentId, 'document-123');
     assert.equal(log.userId, 'user-123');
     assert.equal(log.userRole, 'HR');
-    assert.equal(log.fileExtension, 'pdf');
-    assert.equal(Object.prototype.hasOwnProperty.call(log, 'fileName'), false);
-    assert.doesNotMatch(records[0], /employee-confidential-policy/);
+    assert.equal(log.fileName, 'policy.pdf');
     assert.match(log.stack, /Error: R2 failed/);
     assert.doesNotMatch(records[0], /do-not-log-this-secret/);
 

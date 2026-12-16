@@ -7,9 +7,8 @@ const redactSensitive = require('../utils/redactSensitive');
 
 function requestFile(req) {
   const file = req.file || req.uploadContext || {};
-  const extension = path.extname(path.basename(String(file.originalname || file.originalName || '')));
   return {
-    extension: extension ? extension.slice(1).toLowerCase() : undefined,
+    name: path.basename(String(file.originalname || file.originalName || '')).slice(0, 255) || undefined,
     size: Number.isFinite(file.size) ? file.size : undefined,
     mimeType: file.mimetype || file.mimeType || undefined,
   };
@@ -89,7 +88,7 @@ function errorHandler(err, req, res, next) {
       documentId: req.documentId || undefined,
       userId: req.user && req.user._id ? String(req.user._id) : undefined,
       userRole: req.user && req.user.role ? req.user.role : undefined,
-      fileExtension: file.extension,
+      fileName: file.name,
       fileSize: file.size,
       fileMimeType: file.mimeType,
       errorName: err.name || 'Error',

@@ -271,10 +271,9 @@ exports.upload = catchAsync(async (req, res) => {
   const diagnostics = {
     documentId: String(docId),
     requestId: req.requestId,
-    endpoint: String(req.originalUrl || req.path).split("?")[0],
     userId: String(req.user._id),
     userRole: req.user.role,
-    fileExtension: extensionOf(req.file.originalname) || undefined,
+    fileName: req.file.originalname,
     fileSize: req.file.size,
   };
   req.documentOperation = "r2.put-and-verify";
@@ -327,8 +326,7 @@ exports.upload = catchAsync(async (req, res) => {
       documentId: String(docId),
       userId: req.user && req.user._id ? String(req.user._id) : undefined,
       userRole: req.user && req.user.role ? req.user.role : undefined,
-      endpoint: String(req.originalUrl || req.path).split("?")[0],
-      fileExtension: extensionOf(req.file.originalname) || undefined,
+      fileName: req.file.originalname,
       fileSize: req.file.size,
       errorName: e.name || "Error",
       errorCode: typeof e.code === "string" ? e.code : undefined,
@@ -348,7 +346,7 @@ exports.upload = catchAsync(async (req, res) => {
         userRole: req.user && req.user.role ? req.user.role : undefined,
         bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
         documentId: String(docId),
-        fileExtension: extensionOf(req.file.originalname) || undefined,
+        fileName: req.file.originalname,
         fileSize: req.file.size,
         storageProvider: put.provider,
         errorName: cleanupErr.name || "Error",
@@ -370,7 +368,7 @@ exports.upload = catchAsync(async (req, res) => {
     action: "document.upload",
     targetType: "Document",
     targetId: doc._id,
-    description: `Uploaded document ${doc.referenceId} (${doc.category}) via ${doc.storageProvider}`,
+    description: `Uploaded ${doc.originalName} (${doc.category}) as ${doc.referenceId} via ${doc.storageProvider}`,
   });
 
   res.status(201).json({ document: doc });
@@ -564,7 +562,7 @@ exports.remove = catchAsync(async (req, res) => {
     action: "document.delete",
     targetType: "Document",
     targetId: doc._id,
-    description: `Archived document ${doc.referenceId} (${doc.category}); storage: ${storageAction}`,
+    description: `Archived ${doc.originalName} (${doc.category}); storage: ${storageAction}`,
   });
 
   res.json({ ok: true, archived: true, storageAction });

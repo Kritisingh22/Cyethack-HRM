@@ -90,7 +90,7 @@ export function ProfilePage() {
       fd.append('file', file);
       fd.append('title', file.name);
       fd.append('category', 'Personal Document');
-      await apiUpload('POST', '/api/documents', fd, undefined, 201);
+      await apiUpload('POST', '/api/documents', fd);
       setNewDoc(null);
       await refreshMyDocs();
       toast('Document uploaded.', 'success');

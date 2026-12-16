@@ -21,7 +21,6 @@ const path = require('path');
 const cfg = require('../config/env');
 const { connectDB, disconnectDB } = require('../config/database');
 const storage = require('../services/storage');
-const redactSensitive = require('../utils/redactSensitive');
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -37,7 +36,6 @@ function modelSpecs() {
 async function reconcileOnce({ drive, specs, fixMissing = false, trashOrphans = false, confirmTrash = false, log = console.log }) {
   const referenced = new Set();
   const ghosts = [];
-  const errors = [];
 
   for (const spec of specs) {
     const docs = await spec.model
@@ -61,7 +59,7 @@ async function reconcileOnce({ drive, specs, fixMissing = false, trashOrphans = 
           const exists = await storage.objectExists({ provider: 'cloudflare-r2', key });
           if (!exists) ghosts.push({ label, reason: 'missing in Cloudflare R2' });
         } catch (e) {
-          errors.push({ label, reason: `R2 check failed: ${redactSensitive(e.message)}` });
+          ghosts.push({ label, reason: `R2 check failed: ${e.message}` });
         }
       } else {
         const full = path.join(storage.UPLOAD_DIR, storage.safeKey(key));
@@ -104,7 +102,7 @@ async function reconcileOnce({ drive, specs, fixMissing = false, trashOrphans = 
     }
   }
 
-  return { ghosts, errors, orphans, fixed, trashed };
+  return { ghosts, orphans, fixed, trashed };
 }
 
 async function main() {
@@ -122,9 +120,9 @@ async function main() {
   const conn = await connectDB();
   log(`Reconciliation — database ${conn.host}/${conn.name}`);
   const drive = require('../services/googleDrive');
-  if (!drive.isConfigured()) log('(Google Drive is not configured — Google Drive records are skipped)');
+  if (!drive.isConfigured()) log('(Google Drive is not configured — only local-file ghosts are checked)');
 
-  const { ghosts, errors, orphans, fixed, trashed } = await reconcileOnce({
+  const { ghosts, orphans, fixed, trashed } = await reconcileOnce({
     drive,
     specs: modelSpecs(),
     fixMissing,
@@ -137,10 +135,6 @@ async function main() {
   ghosts.slice(0, 50).forEach((g) => log(`  - ${g.label} — ${g.reason}${g.marked ? ' → marked missing' : ''}`));
   if (ghosts.length > 50) log(`  … and ${ghosts.length - 50} more`);
 
-  log(`\nStorage checks with errors: ${errors.length}`);
-  errors.slice(0, 50).forEach((e) => log(`  - ${e.label} — ${e.reason}`));
-  if (errors.length > 50) log(`  … and ${errors.length - 50} more`);
-
   log(`Orphans (Drive files without a record): ${orphans.length}`);
   orphans.slice(0, 50).forEach((f) => log(`  - ${f.name} (${f.id})${f.trashed ? ' → trashed' : ''}`));
   if (orphans.length > 50) log(`  … and ${orphans.length - 50} more`);
@@ -151,7 +145,7 @@ async function main() {
   if (orphans.length && !(trashOrphans && confirmTrash)) log('Run with --trash-orphans --yes to trash orphaned files.');
 
   await disconnectDB();
-  return errors.length ? 1 : 0;
+  return 0;
 }
 
 if (require.main === module) {

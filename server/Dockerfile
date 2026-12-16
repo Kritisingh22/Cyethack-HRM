@@ -1,21 +1,11 @@
-FROM node:24-alpine AS client-build
-WORKDIR /workspace/client
-
-COPY client/package*.json ./
-RUN npm ci
-
-COPY client/ ./
-RUN npm run build
-
-FROM node:24-alpine AS runtime
-WORKDIR /app/server
+FROM node:20-alpine
+WORKDIR /app
 ENV NODE_ENV=production
 
-COPY server/package*.json ./
+COPY package*.json ./
 RUN npm ci --omit=dev
 
-COPY server/ ./
-COPY --from=client-build /workspace/client/dist ./public
+COPY . .
 
 RUN mkdir -p uploads \
   && chown -R node:node uploads \

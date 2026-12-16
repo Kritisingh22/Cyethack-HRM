@@ -302,27 +302,24 @@ const R2_ENV = {
   R2_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
   R2_ACCESS_KEY_ID: 'r2-access-key',
   R2_SECRET_ACCESS_KEY: 'r2-secret-key',
-  R2_BUCKET_NAME: 'example-hrm-bucket',
+  R2_BUCKET_NAME: 'cyethackhrstorage',
   R2_SIGNED_URL_EXPIRY: '300',
 };
-const r2EndpointIsDerived = parsed(loadConfig({
-  ...R2_ENV,
-  R2_ENDPOINT: 'https://incorrect.example/another-bucket',
-}));
+const r2WithBucketPath = parsed(loadConfig({ ...R2_ENV }));
 assert.equal(
-  r2EndpointIsDerived.R2_ENDPOINT,
+  r2WithBucketPath.R2_ENDPOINT,
   'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
 );
-assert.equal(r2EndpointIsDerived.R2_BUCKET_NAME, 'example-hrm-bucket');
-assert.equal(r2EndpointIsDerived.R2_SIGNED_URL_EXPIRY, 300);
+assert.equal(r2WithBucketPath.R2_BUCKET_NAME, 'cyethackhrstorage');
+assert.equal(r2WithBucketPath.R2_SIGNED_URL_EXPIRY, 300);
 
 const r2PublicDevUrl = parsed(loadConfig({
   ...R2_ENV,
-  R2_PUBLIC_DEVELOPMENT_URL: 'https://example-bucket.r2.dev',
+  R2_PUBLIC_DEVELOPMENT_URL: 'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
 }));
 assert.equal(
   r2PublicDevUrl.R2_PUBLIC_DEVELOPMENT_URL,
-  'https://example-bucket.r2.dev',
+  'https://pub-d6af81b4a744458daf77499254a44956.r2.dev',
 );
 
 console.log('Environment configuration tests passed.');

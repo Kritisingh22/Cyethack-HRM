@@ -16,7 +16,7 @@ Role-based HR portal: Express + MongoDB (Mongoose) backend and a React (Vite) fr
 
 - **All file downloads are authenticated.** `server/uploads` is no longer served statically (`app.use('/uploads', ...)` removed from `server/app.js`). Payslips and documents stream only through the authenticated routes (`GET /api/documents/:id/download`, `GET /api/documents/reference/:referenceId/download`, `GET /api/employee-documents/:id/download`, `GET /api/payroll/:id/download`) after object-level authorization.
 - **Central configuration.** Local development loads `server/.env` (or the repository-root `.env` when the server file is absent) without overwriting existing process variables. Development defaults to local MongoDB; production requires one Atlas `MONGODB_URI` and independent strong JWT secrets. Render's assigned `PORT` and public URL are used automatically.
-- **Document storage is durable in production.** `DOCUMENT_STORAGE=auto` uses configured Cloudflare R2 or Google Drive credentials when available. Local disk is only for development and tests; production rejects it and does not fall back to Render's ephemeral filesystem.
+- **Document storage is optional.** `DOCUMENT_STORAGE=auto` uses configured Cloudflare R2 or Google Drive credentials when available and otherwise uses local disk. Provider metadata remains attached to each document, so keep existing provider credentials configured if existing uploads depend on them. Local-disk uploads on Render are ephemeral; configure R2 or Drive for durable production documents.
 - **Session tokens.** The access token is a short-lived JWT sent as `Authorization: Bearer`. It is **never stored in `localStorage`** (client keeps it in memory only; demo sessions use `sessionStorage`). The refresh token lives in an **httpOnly, SameSite=Strict, Secure-in-prod** cookie (`cyethack_refresh`) with rotation + reuse detection.
 - **Server-computed active time.** Attendance `activeSeconds`/`pausedSeconds` are computed server-side from heartbeat sessions; the client (`visibilitychange` / `blur` / idle timeout) only reports state. The Attendance model carries `location` (check-in lat/lng) and `activeSeconds`.
 
@@ -69,7 +69,7 @@ The suite also asserts an employee **cannot** download another employee's docume
 
 ## Deployment (Render)
 
-The Render Blueprint uses `server/Dockerfile` with the repository root as its build context. The Dockerfile builds the Vite client in a Node 24 build stage, installs only server production dependencies in the Node 24 runtime image, copies the generated assets to `/app/server/public`, and checks for `public/index.html` before startup. API routes remain ahead of the SPA fallback, so React Router deep links work without intercepting API requests.
+The Render Blueprint uses `server/Dockerfile` with the repository root as its build context. It installs client development dependencies in a build stage, runs the Vite production build, copies `client/dist` to the server's derived `/app/public` directory, installs only server production dependencies in the runtime image, and checks for `public/index.html` before startup. API routes remain ahead of the SPA fallback, so React Router deep links work without intercepting API requests.
 
 Configure these values in Render:
 
@@ -87,13 +87,13 @@ No `HOST`, `DB_TARGET`, database-name, frontend URL, frontend-dist, or CORS vari
 
 Optional integrations:
 
-- **Cloudflare R2** (durable document storage): set `DOCUMENT_STORAGE=cloudflare-r2`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`. Do not set `R2_ENDPOINT`: the server derives the account-scoped S3 endpoint, and the SDK adds the bucket path. Never use a public `r2.dev` URL as the S3 endpoint. Scope the API token to the configured bucket.
+- **Cloudflare R2** (durable document storage): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_ENDPOINT`. In `auto` mode, complete credentials enable R2. Keep the existing Render values if stored documents already use R2.
 - **Google Drive**: `GOOGLE_DRIVE_FOLDER_ID` plus either `GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_FILE`, or the OAuth client ID, client secret, and refresh token when `GOOGLE_DRIVE_AUTH_MODE=oauth`.
 - **SMTP**: set `EMAIL_ENABLED=true`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`. Email remains disabled by default.
 - For a separately hosted frontend only, optionally set `CORS_ORIGINS` to a comma-separated list of explicitly trusted HTTPS origins. Leave it unset for same-origin requests.
 - The Blueprint keeps the one-time bootstrap feature available with an automatically generated `SETUP_TOKEN`; it is not required for normal application startup.
 
-Local disk storage is for development and tests only. Production rejects `DOCUMENT_STORAGE=local`; if `DOCUMENT_STORAGE=auto` has no configured durable provider, uploads fail with HTTP 503 rather than falling back to Render's ephemeral filesystem. Existing documents continue to use their recorded storage provider.
+With no cloud storage credentials, document uploads use local disk, which is not durable across Render instance replacement. Existing provider credentials should be preserved when syncing the Blueprint.
 
 To run the container locally:
 

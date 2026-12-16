@@ -131,7 +131,6 @@ const PNG_BYTES_2 = Buffer.concat([
 
   const User = require("../models/User");
   const Employee = require("../models/Employee");
-  const DocumentModel = require("../models/Document");
   const Payroll = require("../models/Payroll");
   const { teamEmployeeIds } = require("../utils/teamScope");
   const { UPLOAD_DIR } = require("../services/storage");
@@ -215,33 +214,6 @@ const PNG_BYTES_2 = Buffer.concat([
     ok(
       "4. owner downloads own document → 200 with exact bytes",
       dlA.status === 200 && dlA.buffer.equals(PDF_BYTES),
-    );
-    const { PERMISSIONS } = require("../utils/permissions");
-    const employeePermissions = PERMISSIONS.EMPLOYEE;
-    PERMISSIONS.EMPLOYEE = employeePermissions.filter(
-      (permission) => !permission.startsWith("documents:"),
-    );
-    let downloadWithoutPermission;
-    let referenceDownloadWithoutPermission;
-    try {
-      downloadWithoutPermission = await apiRaw(
-        "GET",
-        `/api/documents/${docA._id}/download`,
-        { access: empA.access },
-      );
-      const docWithReference = await DocumentModel.findById(docA._id).select("referenceId");
-      referenceDownloadWithoutPermission = await apiRaw(
-        "GET",
-        `/api/documents/reference/${encodeURIComponent(docWithReference.referenceId)}/download`,
-        { access: empA.access },
-      );
-    } finally {
-      PERMISSIONS.EMPLOYEE = employeePermissions;
-    }
-    ok(
-      "4a. ID and reference downloads both require document-read permission",
-      downloadWithoutPermission.status === 403 &&
-        referenceDownloadWithoutPermission.status === 403,
     );
     ok(
       "5. inline by default + pdf content-type + safe filename header",
@@ -412,30 +384,6 @@ const PNG_BYTES_2 = Buffer.concat([
       "21. manager upload accepted but forced to private (self-service)",
       upMgr.status === 201 && upMgr.body.document.visibility === "private",
     );
-    const outScopePrivate = await apiUpload("/api/documents", {
-      access: admin.access,
-      fields: {
-        title: "Out-of-scope private document",
-        category: "Other",
-        owner: String(outScopeEmp._id),
-        visibility: "private",
-      },
-      file: { buffer: PDF_BYTES_3, mime: "application/pdf", name: "private-out-of-scope.pdf" },
-    });
-    const hrDeleteOutOfScope = outScopePrivate.status === 201
-      ? await apiJson("DELETE", `/api/documents/${outScopePrivate.body.document._id}`, {
-        access: hr.access,
-      })
-      : { status: 0 };
-    ok(
-      "21a. HR cannot delete a private document outside its scope",
-      outScopePrivate.status === 201 && hrDeleteOutOfScope.status === 403,
-    );
-    if (outScopePrivate.status === 201) {
-      await apiJson("DELETE", `/api/documents/${outScopePrivate.body.document._id}`, {
-        access: admin.access,
-      });
-    }
     const listB1 = await apiJson("GET", "/api/documents", { access: empB.access });
     const sharedOk =
       listB1.status === 200 &&

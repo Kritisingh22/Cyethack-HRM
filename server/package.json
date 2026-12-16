@@ -24,7 +24,7 @@
     "reconcile:storage": "node scripts/reconcile-storage.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=16"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1165.0",
