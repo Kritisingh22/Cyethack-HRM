@@ -29,6 +29,8 @@ export interface ActionDef {
   label: string;
   /** outline = teal border, danger = red border, ghost = text */
   variant?: 'outline' | 'danger' | 'ghost';
+  /** Disable the button while a row action is in flight. */
+  disabled?: boolean;
 }
 
 export interface FieldDef {
@@ -270,6 +272,7 @@ export function ResourceView<T>({
                             }`}
                             onClick={() => onAction?.(a.key, row)}
                             type="button"
+                            disabled={a.disabled}
                           >
                             {a.label}
                           </button>

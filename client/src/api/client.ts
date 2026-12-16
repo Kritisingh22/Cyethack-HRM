@@ -397,9 +397,17 @@ function cachedResponse(json: unknown): Response {
   });
 }
 
+/** GETs that stream bytes or hand out short-lived URLs must never be parsed
+ *  as JSON or cached; let them pass straight through to the server. */
+function bypassGetCache(path: string, init: RequestInit): boolean {
+  if (init.cache === 'no-store') return true;
+  const pathname = path.split('?')[0].toLowerCase();
+  return /\/(download|view|url|pdf)$/.test(pathname);
+}
+
 async function getCached(path: string, init: RequestInit): Promise<Response> {
   const key = cacheKey(init.method ?? 'GET', path);
-  if (!key) return realApi(path, init);
+  if (!key || bypassGetCache(path, init)) return realApi(path, init);
 
   const now = Date.now();
   const slot = getCache.get(key);

@@ -19,7 +19,7 @@ import { clampPct, money, pct } from '@/lib/format';
 import { PROFESSIONAL_TAX, salaryBreakdown } from '@/lib/payroll';
 import { apiRequest, isApiSession } from '@/api/client';
 import { apiUpload } from '@/api/services/http';
-import { downloadBlob, documentErrorMessage, fetchDocumentBlob, openDocumentView } from '@/api/documents';
+import { downloadDocument, documentErrorMessage, openDocumentView } from '@/api/documents';
 import { mapDocument } from '@/api/realMap';
 import { employeeObjId } from '@/store/apiBridge';
 import type { DocumentRecord } from '@/types';
@@ -48,6 +48,7 @@ export function ProfilePage() {
   const api = isApiSession();
   const [serverDocs, setServerDocs] = useState<DocumentRecord[]>([]);
   const [docBusy, setDocBusy] = useState(false);
+  const [docAction, setDocAction] = useState<string | null>(null);
   const [newDoc, setNewDoc] = useState<File | null>(null);
 
   const refreshMyDocs = useCallback(async () => {
@@ -101,6 +102,41 @@ export function ProfilePage() {
       toast(documentErrorMessage(err), 'error');
     } finally {
       setDocBusy(false);
+    }
+  };
+
+  const openServerDoc = async (doc: DocumentRecord) => {
+    if (docAction) return;
+    setDocAction(`${doc.id}:open`);
+    try {
+      const result = await openDocumentView(doc.id, {
+        endpoint: 'employee-documents',
+        fallbackName: doc.name,
+        mimeType: doc.mimeType,
+        fileExtension: doc.fileExtension,
+      });
+      if (result.kind === 'downloaded') {
+        toast('Word/Excel files download instead of opening in the browser.', 'info');
+      }
+    } catch (err) {
+      toast(documentErrorMessage(err), 'error');
+    } finally {
+      setDocAction(null);
+    }
+  };
+
+  const downloadServerDoc = async (doc: DocumentRecord) => {
+    if (docAction) return;
+    setDocAction(`${doc.id}:download`);
+    try {
+      await downloadDocument(doc.id, {
+        endpoint: 'employee-documents',
+        fallbackName: doc.name,
+      });
+    } catch (err) {
+      toast(documentErrorMessage(err), 'error');
+    } finally {
+      setDocAction(null);
     }
   };
 
@@ -410,29 +446,30 @@ export function ProfilePage() {
                           <Pill status={d.status} />
                         </td>
                         <td className="num">
-                          <button
-                            className="icon-btn"
-                            onClick={() => void openDocumentView(d.id, d.name)}
-                            type="button"
-                            title="Open"
-                          >
-                            <Icon name="fileText" size={12} />
-                          </button>{' '}
-                          <button
-                            className="icon-btn"
-                            onClick={() => {
-                              void fetchDocumentBlob(d.id, {
-                                download: true,
-                                fallbackName: d.name,
-                              })
-                                .then(({ blob, filename }) => downloadBlob(blob, filename))
-                                .catch((err) => toast(documentErrorMessage(err), 'error'));
-                            }}
-                            type="button"
-                            title="Download"
-                          >
-                            <Icon name="download" size={12} />
-                          </button>
+                          <div className="act-btns">
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={() => void openServerDoc(d)}
+                              type="button"
+                              title="Open file"
+                              disabled={docAction !== null}
+                              aria-busy={docAction === `${d.id}:open`}
+                            >
+                              <Icon name="fileText" size={12} />{' '}
+                              {docAction === `${d.id}:open` ? 'Opening…' : 'Open file'}
+                            </button>
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={() => void downloadServerDoc(d)}
+                              type="button"
+                              title="Download"
+                              disabled={docAction !== null}
+                              aria-busy={docAction === `${d.id}:download`}
+                            >
+                              <Icon name="download" size={12} />{' '}
+                              {docAction === `${d.id}:download` ? 'Downloading…' : 'Download'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}

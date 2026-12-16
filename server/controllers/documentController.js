@@ -28,6 +28,7 @@ const {
   getObjectStream,
   removeObject,
   getSignedDownloadUrl,
+  objectExists,
 } = require("../services/storage");
 const { bytesMatchDeclared, extensionOf } = require("../middleware/upload");
 const { contentDisposition } = require("../utils/contentDisposition");
@@ -456,15 +457,26 @@ exports.view = catchAsync(async (req, res) => {
   const doc = await loadReadableDocument(req);
   const provider = doc.storageProvider || R2_PROVIDER;
 
+  // Neither presigned URLs nor redirects verify the stored object — check
+  // storage first so a missing object returns a clean 404 and gets flagged.
+  if (!(await objectExists({ provider, key: doc.storageKey }))) {
+    doc.uploadStatus = "missing";
+    await doc.save().catch(() => {});
+    throw ApiError.notFound("File is missing in storage.");
+  }
+
   if (provider !== R2_PROVIDER) {
     // Legacy provider (local/Drive): there is no public URL seam, so stream
     // the bytes inline through the authenticated endpoint instead.
+    const qs = req.query.download === "1" ? "?download=1" : "";
     res.setHeader("X-Document-Provider", provider);
-    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(doc._id))}/download`);
+    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(doc._id))}/download${qs}`);
   }
 
   const expiresIn = cfg.R2_SIGNED_URL_EXPIRY || 300;
-  const disposition = req.query.download === "1" ? "attachment" : "inline";
+  const wantsAttachment =
+    req.query.download === "1" || req.query.disposition === "attachment";
+  const disposition = wantsAttachment ? "attachment" : "inline";
   const url = await signedUrlFor(doc, disposition);
 
   logAudit(req, {

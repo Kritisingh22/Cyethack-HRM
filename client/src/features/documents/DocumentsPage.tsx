@@ -20,10 +20,9 @@ import { useToast } from '@/context/ToastContext';
 import { useDrill } from '@/lib/useDrill';
 import { isApiSession } from '@/api/client';
 import {
-  downloadBlob,
   documentErrorMessage,
+  downloadDocument,
   fetchDocumentEmployeeOptions,
-  fetchDocumentBlob,
   openDocumentView,
   type DocumentEmployeeOption,
 } from '@/api/documents';
@@ -421,12 +420,14 @@ export function DocumentsPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'company' | 'employee' | 'my'>('company');
   const [uploadMode, setUploadMode] = useState<'company' | 'personal'>('company');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const api = isApiSession();
   const role = user?.role;
   const isEmployee = role === 'EMPLOYEE';
   const isHrOrManager = role === 'HR' || role === 'MANAGER';
-  const canUploadDocuments =
+  const canManageDocuments =
     isHrOrManager || role === 'ADMIN' || role === 'SUPER_ADMIN';
+  const canUploadDocuments = canManageDocuments;
   const myId = user?.employeeId ?? '';
   const docsLoading = api && !hydrated;
 
@@ -579,16 +580,24 @@ export function DocumentsPage() {
 
   /** Row actions — server sessions stream files through the API. */
   const runAction = async (key: string, d: DocumentRecord) => {
+    if (busyAction) return;
     if (!api) {
       if (key === 'verify') verify(d);
       return;
     }
+    setBusyAction(`${d.id}:${key}`);
     try {
       if (key === 'open') {
-        await openDocumentView(d.id, d.name);
+        const result = await openDocumentView(d.id, {
+          fallbackName: d.name,
+          mimeType: d.mimeType,
+          fileExtension: d.fileExtension,
+        });
+        if (result.kind === 'downloaded') {
+          toast('Word/Excel files download instead of opening in the browser.', 'info');
+        }
       } else if (key === 'download') {
-        const { blob, filename } = await fetchDocumentBlob(d.id, { download: true, fallbackName: d.name });
-        downloadBlob(blob, filename);
+        await downloadDocument(d.id, { fallbackName: d.name });
       } else if (key === 'verify') {
         await officialVerifyDocument(d.id);
         audit('Document verified', d.id);
@@ -603,22 +612,47 @@ export function DocumentsPage() {
       }
     } catch (err) {
       toast(documentErrorMessage(err), 'error');
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const rowActions = (d: DocumentRecord) => {
     if (api) {
-      const base: Array<{ key: string; label: string }> = [
-        { key: 'open', label: 'View' },
-        { key: 'download', label: 'Download' },
+      const activeKey =
+        busyAction && busyAction.startsWith(`${d.id}:`)
+          ? busyAction.slice(d.id.length + 1)
+          : null;
+      const disabled = busyAction !== null;
+      const base: Array<{ key: string; label: string; disabled?: boolean }> = [
+        {
+          key: 'open',
+          label: activeKey === 'open' ? 'Opening…' : 'Open file',
+          disabled,
+        },
+        {
+          key: 'download',
+          label: activeKey === 'download' ? 'Downloading…' : 'Download',
+          disabled,
+        },
       ];
-      if (canManage && d.status === 'Pending') base.push({ key: 'verify', label: 'Verify' });
-      if (canManage || (isEmployee && d.scope === 'personal')) {
-        base.push({ key: 'delete', label: 'Delete' });
+      if (canManageDocuments && d.status === 'Pending') {
+        base.push({
+          key: 'verify',
+          label: activeKey === 'verify' ? 'Verifying…' : 'Verify',
+          disabled,
+        });
+      }
+      if (canManageDocuments) {
+        base.push({
+          key: 'delete',
+          label: activeKey === 'delete' ? 'Deleting…' : 'Delete',
+          disabled,
+        });
       }
       return base;
     }
-    return canManage && d.status === 'Pending' ? [{ key: 'verify', label: 'Verify' }] : [];
+    return canManageDocuments && d.status === 'Pending' ? [{ key: 'verify', label: 'Verify' }] : [];
   };
 
   const categoryOptions = Array.from(new Set(rows.map((document) => document.type)))

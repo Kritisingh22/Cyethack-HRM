@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Document = require('../models/Document');
 const Employee = require('../models/Employee');
-const { putObject, createObjectKey, getObjectStream, removeObject, getSignedDownloadUrl } = require('../services/storage');
+const { putObject, createObjectKey, getObjectStream, removeObject, getSignedDownloadUrl, objectExists } = require('../services/storage');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
@@ -269,7 +269,11 @@ exports.download = catchAsync(async (req, res) => {
 
   res.setHeader('Content-Type', document.mimeType || 'application/octet-stream');
   if (document.size) res.setHeader('Content-Length', String(document.size));
-  res.setHeader('Content-Disposition', contentDisposition(document.originalName, req.query.inline !== '1'));
+  const wantsAttachment =
+    req.query.download === '1' ||
+    req.query.disposition === 'attachment' ||
+    (req.query.inline !== '1' && req.query.disposition !== 'inline');
+  res.setHeader('Content-Disposition', contentDisposition(document.originalName, wantsAttachment));
   result.stream.on('error', (err) => {
     console.error('[employee-documents] stream failed:', err.message);
     res.destroy();
@@ -443,14 +447,26 @@ exports.view = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to view this document.');
   }
 
+  const wantsAttachment =
+    req.query.download === '1' || req.query.disposition === 'attachment';
   const provider = document.storageProvider || 'cloudflare-r2';
+
+  // Neither presigned URLs nor redirects verify the stored object — check
+  // storage first so a missing object returns a clean 404 and gets flagged.
+  if (!(await objectExists({ provider, key: document.storageKey }))) {
+    document.uploadStatus = 'missing';
+    await document.save().catch(() => {});
+    throw ApiError.notFound('File is missing in storage.');
+  }
+
   if (provider !== 'cloudflare-r2') {
-    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(document._id))}/download?inline=1`);
+    const qs = wantsAttachment ? '?download=1' : '?inline=1';
+    return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(String(document._id))}/download${qs}`);
   }
 
   const url = await getSignedDownloadUrl({
     key: document.storageKey,
-    disposition: 'inline',
+    disposition: wantsAttachment ? 'attachment' : 'inline',
     filename: document.originalName,
     contentType: document.mimeType || 'application/octet-stream',
   });
