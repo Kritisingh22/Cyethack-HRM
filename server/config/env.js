@@ -204,8 +204,10 @@ function validateProductionEnvironment() {
         'R2_ACCOUNT_ID',
         'R2_ACCESS_KEY_ID',
         'R2_SECRET_ACCESS_KEY',
-        'R2_BUCKET_NAME',
       ]);
+      if (!value('R2_BUCKET', '') && !value('R2_BUCKET_NAME', '')) {
+        missing.push('R2_BUCKET');
+      }
     } else if (storage === 'google-drive') {
       requireNames(['GOOGLE_DRIVE_FOLDER_ID']);
       if (value('GOOGLE_DRIVE_AUTH_MODE', 'service_account') === 'oauth') {
@@ -422,10 +424,13 @@ const DOCUMENT_STORAGE = value('DOCUMENT_STORAGE', 'auto');
 if (!['auto', 'local', 'google-drive', 'cloudflare-r2'].includes(DOCUMENT_STORAGE)) {
   throw new Error('DOCUMENT_STORAGE must be auto, local, google-drive, or cloudflare-r2.');
 }
-if (isProd && DOCUMENT_STORAGE === 'cloudflare-r2' &&
-  !['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME']
-    .every((name) => value(name, ''))) {
-  throw new Error('Production Cloudflare R2 storage requires R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.');
+if (isProd && DOCUMENT_STORAGE === 'cloudflare-r2') {
+  const missingR2 = ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY']
+    .filter((name) => !value(name, ''));
+  if (!value('R2_BUCKET', '') && !value('R2_BUCKET_NAME', '')) missingR2.push('R2_BUCKET');
+  if (missingR2.length) {
+    throw new Error('Production Cloudflare R2 storage requires R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET.');
+  }
 }
 const GOOGLE_DRIVE_AUTH_MODE = value('GOOGLE_DRIVE_AUTH_MODE', 'service_account');
 if (!['service_account', 'oauth'].includes(GOOGLE_DRIVE_AUTH_MODE)) {
@@ -467,10 +472,13 @@ const R2_ACCOUNT_ID = value('R2_ACCOUNT_ID', '');
 if (R2_ACCOUNT_ID && !/^[a-f0-9]{32}$/i.test(R2_ACCOUNT_ID)) {
   throw new Error('R2_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID.');
 }
-const R2_BUCKET_NAME = value('R2_BUCKET_NAME', '');
-if (R2_BUCKET_NAME && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(R2_BUCKET_NAME)) {
-  throw new Error('R2_BUCKET_NAME must be a valid lowercase Cloudflare R2 bucket name.');
+/* R2_BUCKET is the canonical name; R2_BUCKET_NAME remains a legacy alias for
+ * existing deployments and .env files. Both exports resolve to the same value. */
+const R2_BUCKET = value('R2_BUCKET', '') || value('R2_BUCKET_NAME', '');
+if (R2_BUCKET && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(R2_BUCKET)) {
+  throw new Error('R2_BUCKET must be a valid lowercase Cloudflare R2 bucket name.');
 }
+const R2_BUCKET_NAME = R2_BUCKET;
 const R2_ENDPOINT = R2_ACCOUNT_ID
   ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
   : '';
@@ -545,6 +553,7 @@ module.exports = {
   R2_ACCOUNT_ID,
   R2_ACCESS_KEY_ID: value('R2_ACCESS_KEY_ID', ''),
   R2_SECRET_ACCESS_KEY: value('R2_SECRET_ACCESS_KEY', ''),
+  R2_BUCKET,
   R2_BUCKET_NAME,
   R2_ENDPOINT,
   R2_PUBLIC_DEVELOPMENT_URL,

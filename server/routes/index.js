@@ -39,6 +39,7 @@ router.use('/hiring', require('./hiringRoutes'));
 router.use('/performance', require('./performanceRoutes'));
 router.use('/projects', require('./projectRoutes'));
 router.use('/documents', require('./documentRoutes'));
+router.use('/files', require('./fileRoutes'));
 router.use('/notices', require('./noticeRoutes'));
 router.use('/helpdesk', require('./helpdeskRoutes'));
 router.use('/offboarding', require('./offboardingRoutes'));

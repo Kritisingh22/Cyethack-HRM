@@ -45,6 +45,7 @@ const {
 } = require("../utils/documentScope");
 const cfg = require("../config/env");
 const redactSensitive = require("../utils/redactSensitive");
+const { runR2Diagnostic } = require("../services/r2Diagnostic");
 
 const SEES_ALL = ["ADMIN", "SUPER_ADMIN"];
 const CATEGORIES = Document.schema.path("category").enumValues;
@@ -292,7 +293,6 @@ exports.upload = catchAsync(async (req, res) => {
   };
   req.documentOperation = "r2.put-and-verify";
   req.documentId = String(docId);
-  req.storageBucket = cfg.R2_BUCKET_NAME;
   const put = await putObject({
     key: `documents/${String(docId)}-${crypto.randomUUID()}`,
     buffer: req.file.buffer,
@@ -323,7 +323,6 @@ exports.upload = catchAsync(async (req, res) => {
       originalName: req.file.originalname,
       mimeType: req.file.mimetype,
       fileExtension: extensionOf(req.file.originalname) || undefined,
-      bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
       description: String(req.body.description || "").slice(0, 1000) || undefined,
       size: put.size,
       uploadedBy: req.user._id,
@@ -336,7 +335,6 @@ exports.upload = catchAsync(async (req, res) => {
       event: metadataValidation ? "document.metadata.validation_failed" : "mongodb.document.create_failed",
       operation: "Document.create",
       requestId: req.requestId || undefined,
-      bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
       documentId: String(docId),
       userId: req.user && req.user._id ? String(req.user._id) : undefined,
       userRole: req.user && req.user.role ? req.user.role : undefined,
@@ -358,7 +356,6 @@ exports.upload = catchAsync(async (req, res) => {
         endpoint: String(req.originalUrl || req.path).split("?")[0],
         userId: req.user && req.user._id ? String(req.user._id) : undefined,
         userRole: req.user && req.user.role ? req.user.role : undefined,
-        bucketName: put.provider === R2_PROVIDER ? cfg.R2_BUCKET_NAME : undefined,
         documentId: String(docId),
         fileName: req.file.originalname,
         fileSize: req.file.size,
@@ -375,7 +372,14 @@ exports.upload = catchAsync(async (req, res) => {
         description: `Metadata save failed and storage cleanup also failed (${put.provider}); needs reconciliation.`,
       });
     }
-    throw e;
+    if (e && e.code === 11000) {
+      throw ApiError.conflict("This exact file is already in the register.");
+    }
+    if (e && e.name === "ValidationError") {
+      throw ApiError.badRequest("Document details are invalid.");
+    }
+    if (e instanceof ApiError) throw e;
+    throw ApiError.internal("The document could not be saved. Please try again.");
   }
 
   logAudit(req, {
@@ -554,14 +558,37 @@ exports.remove = catchAsync(async (req, res) => {
       const r = await removeObject({ provider: doc.storageProvider || "cloudflare-r2", key: doc.storageKey });
       storageAction = r.mode === "absent" ? "already-absent" : r.mode === "trashed" ? "trashed" : "deleted";
     } catch (e) {
-      storageAction = "failed";
-      console.error("[documents] storage removal failed for", String(doc._id), e.message);
+      console.error(JSON.stringify({
+        level: "error",
+        event: "document.delete.storage_failed",
+        documentId: String(doc._id),
+        requestId: req.requestId || undefined,
+        provider: doc.storageProvider || "cloudflare-r2",
+        errorName: e && e.name ? e.name : "Error",
+        errorMessage: redactSensitive(e && e.message),
+      }));
+      // Do not mark the record deleted when its stored bytes could not be
+      // removed; the caller can safely retry the same delete.
+      throw new ApiError(502, "Could not delete the document from storage. Please try again.");
     }
   }
 
   doc.uploadStatus = "deleted";
   doc.deletedAt = new Date();
-  await doc.save();
+  try {
+    await doc.save();
+  } catch (e) {
+    console.error(JSON.stringify({
+      level: "error",
+      event: "document.delete.metadata_failed",
+      documentId: String(doc._id),
+      requestId: req.requestId || undefined,
+      storageAction,
+      errorName: e && e.name ? e.name : "Error",
+      errorMessage: redactSensitive(e && e.message),
+    }));
+    throw new ApiError(500, "The document could not be removed from the register. Please try again.");
+  }
 
   logAudit(req, {
     action: "document.delete",
@@ -571,6 +598,18 @@ exports.remove = catchAsync(async (req, res) => {
   });
 
   res.json({ ok: true, archived: true, storageAction });
+});
+
+/* POST /api/documents/storage/r2-diagnostic (ADMIN / SUPER_ADMIN only) */
+exports.r2Diagnostic = catchAsync(async (req, res) => {
+  const result = await runR2Diagnostic();
+  logAudit(req, {
+    action: "document.storage.r2_diagnostic",
+    targetType: "Storage",
+    description: `Cloudflare R2 diagnostic ${result.ok ? "passed" : "failed"}.`,
+  });
+  const status = result.ok ? 200 : result.configured ? 502 : 503;
+  res.status(status).json(result);
 });
 
 /* PUT /api/documents/:id/verify  (documents:write + scope) */

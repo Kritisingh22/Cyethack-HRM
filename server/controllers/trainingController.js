@@ -2,11 +2,45 @@
 const Training = require('../models/Training');
 const TrainingAssignment = require('../models/TrainingAssignment');
 const Employee = require('../models/Employee');
+const { putObject, createObjectKey, getObjectStream, removeObject } = require('../services/storage');
+const { resolveDocumentStream, sendDocumentStream } = require('../utils/documentStream');
+const { bytesMatchDeclared } = require('../middleware/upload');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
 const { teamEmployeeIds } = require('../utils/teamScope');
+const redactSensitive = require('../utils/redactSensitive');
+
+async function myEmployeeId(user) {
+  const me = await Employee.findOne({
+    $or: [{ user: user._id }, { employeeId: user.employeeId }],
+  }).select('_id');
+  return me ? String(me._id) : null;
+}
+
+function refId(value) {
+  if (!value) return null;
+  if (typeof value === 'string') return value;
+  if (value._id) return String(value._id);
+  return String(value);
+}
+
+async function canAccessAssignment(user, assignment) {
+  if (!user || !assignment) return false;
+  const employeeId = refId(assignment.employee);
+  if (!employeeId) return false;
+  if (['ADMIN', 'SUPER_ADMIN'].includes(user.role)) return true;
+  if (user.role === 'EMPLOYEE') {
+    const meId = await myEmployeeId(user);
+    return !!meId && meId === employeeId;
+  }
+  if (user.role === 'HR' || user.role === 'MANAGER') {
+    const ids = await teamEmployeeIds(user);
+    return ids.some((id) => String(id) === employeeId);
+  }
+  return false;
+}
 
 exports.listTrainings = catchAsync(async (req, res) => {
   if (!userHasPermission(req.user, 'trainings:read')) {
@@ -138,13 +172,9 @@ exports.listAssignments = catchAsync(async (req, res) => {
 
   // Scope by role
   if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    filter.employee = me ? me._id : null;
-  } else if (req.user.role === 'MANAGER') {
-    const ids = await teamEmployeeIds(req.user);
-    filter.employee = { $in: ids };
-  } else if (req.user.role === 'HR') {
-    const { teamEmployeeIds } = require('../utils/teamScope');
+    const meId = await myEmployeeId(req.user);
+    filter.employee = meId ? meId : { $in: [] };
+  } else if (req.user.role === 'MANAGER' || req.user.role === 'HR') {
     const ids = await teamEmployeeIds(req.user);
     filter.employee = { $in: ids };
   } else if (employeeId) {
@@ -173,24 +203,8 @@ exports.getAssignment = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to view this assignment.');
   }
 
-  // Check if user can access this assignment
-  if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    if (String(assignment.employee) !== String(me?._id)) {
-      throw ApiError.forbidden('You can only view your own training assignments.');
-    }
-  } else if (req.user.role === 'MANAGER') {
-    const { teamEmployeeIds } = require('../utils/teamScope');
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some(id => String(id) === String(assignment.employee))) {
-      throw ApiError.forbidden('You can only view assignments for your team members.');
-    }
-  } else if (req.user.role === 'HR') {
-    const { teamEmployeeIds } = require('../utils/teamScope');
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some(id => String(id) === String(assignment.employee))) {
-      throw ApiError.forbidden('You can only view assignments for your assigned employees.');
-    }
+  if (!(await canAccessAssignment(req.user, assignment))) {
+    throw ApiError.forbidden('You do not have permission to view this assignment.');
   }
 
   res.json({ assignment });
@@ -282,31 +296,24 @@ exports.updateAssignmentStatus = catchAsync(async (req, res) => {
 
   if (!assignment) throw ApiError.notFound('Training assignment not found.');
 
-  // Check permissions
-  if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    if (String(assignment.employee) !== String(me?._id)) {
-      throw ApiError.forbidden('You can only update your own training assignments.');
-    }
-    // Employee can only mark as IN_PROGRESS or COMPLETED
-    if (!['IN_PROGRESS', 'COMPLETED'].includes(req.body.status)) {
-      throw ApiError.forbidden('You can only mark training as In Progress or Completed.');
-    }
-  } else if (req.user.role === 'MANAGER') {
-    const { teamEmployeeIds } = require('../utils/teamScope');
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some(id => String(id) === String(assignment.employee))) {
-      throw ApiError.forbidden('You can only update assignments for your team members.');
-    }
+  if (!(await canAccessAssignment(req.user, assignment))) {
+    throw ApiError.forbidden('You do not have permission to update this training assignment.');
   }
 
-  const { status, certificateFileKey } = req.body;
+  const { status } = req.body;
+  const allowedStatuses = ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'];
+  if (req.user.role === 'EMPLOYEE' && !['IN_PROGRESS', 'COMPLETED'].includes(status)) {
+    throw ApiError.forbidden('You can only mark training as In Progress or Completed.');
+  }
+  if (status !== undefined && !allowedStatuses.includes(status)) {
+    throw ApiError.badRequest('Invalid training status.');
+  }
 
-  if (status) {
+  // certificateFileKey is only assigned by the authenticated upload endpoint.
+  if (status !== undefined) {
     assignment.status = status;
     if (status === 'COMPLETED') assignment.completedAt = new Date();
   }
-  if (certificateFileKey) assignment.certificateFileKey = certificateFileKey;
 
   await assignment.save();
 
@@ -326,23 +333,110 @@ exports.updateAssignmentStatus = catchAsync(async (req, res) => {
 });
 
 exports.uploadCertificate = catchAsync(async (req, res) => {
-  const { fileKey } = req.body;
-  if (!fileKey) throw ApiError.badRequest('fileKey is required.');
-
   const assignment = await TrainingAssignment.findById(req.params.id);
   if (!assignment) throw ApiError.notFound('Training assignment not found.');
 
-  // Only employee or HR/Manager can upload certificate
-  if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    if (String(assignment.employee) !== String(me?._id)) {
-      throw ApiError.forbidden('You can only upload certificates for your own assignments.');
+  if (!(await canAccessAssignment(req.user, assignment))) {
+    throw ApiError.forbidden('You do not have permission to upload a certificate for this assignment.');
+  }
+
+  const file = req.file;
+  if (!file) throw ApiError.badRequest('No file uploaded.');
+  if (!bytesMatchDeclared(file.mimetype, file.buffer)) {
+    throw ApiError.badRequest('The file content does not match its declared type.');
+  }
+
+  const employeeId = refId(assignment.employee);
+  const put = await putObject({
+    key: createObjectKey(`hrm/training/${employeeId}`),
+    buffer: file.buffer,
+    contentType: file.mimetype,
+    originalName: file.originalname,
+    appProperties: {
+      trainingAssignmentId: String(assignment._id),
+      employeeId,
+      uploadedBy: String(req.user._id),
+    },
+  });
+
+  const previousKey = assignment.certificateFileKey;
+  const previousProvider = assignment.storageProvider;
+  assignment.certificateFileKey = put.key;
+  assignment.storageProvider = put.provider;
+  assignment.certificateOriginalName = file.originalname;
+  assignment.certificateMimeType = file.mimetype;
+  assignment.certificateSize = put.size;
+  assignment.checksum = put.checksum;
+  if (assignment.status === 'NOT_STARTED') assignment.status = 'IN_PROGRESS';
+
+  try {
+    await assignment.save();
+  } catch (e) {
+    try {
+      await removeObject({ provider: put.provider, key: put.key });
+    } catch (cleanupErr) {
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'training.certificate.upload.compensation_failed',
+        trainingAssignmentId: String(assignment._id),
+        requestId: req.requestId || undefined,
+        errorName: cleanupErr && cleanupErr.name ? cleanupErr.name : 'Error',
+        errorMessage: redactSensitive(cleanupErr && cleanupErr.message),
+      }));
+    }
+    if (e instanceof ApiError) throw e;
+    if (e && e.name === 'ValidationError') {
+      throw ApiError.badRequest('Training certificate details are invalid.');
+    }
+    throw ApiError.internal('The training certificate could not be saved. Please try again.');
+  }
+
+  if (previousKey && !(previousProvider === put.provider && previousKey === put.key)) {
+    try {
+      await removeObject({ provider: previousProvider || 'local', key: previousKey });
+    } catch (e) {
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'training.certificate.old_file_cleanup_failed',
+        trainingAssignmentId: String(assignment._id),
+        requestId: req.requestId || undefined,
+        errorName: e && e.name ? e.name : 'Error',
+        errorMessage: redactSensitive(e && e.message),
+      }));
     }
   }
 
-  assignment.certificateFileKey = fileKey;
-  if (assignment.status === 'NOT_STARTED') assignment.status = 'IN_PROGRESS';
-  await assignment.save();
+  res.json({ assignment });
+});
 
-  res.json({ assignment: await TrainingAssignment.findById(assignment._id) });
+exports.downloadCertificate = catchAsync(async (req, res) => {
+  const assignment = await TrainingAssignment.findById(req.params.id);
+  if (!assignment) throw ApiError.notFound('Training assignment not found.');
+
+  if (!(await canAccessAssignment(req.user, assignment))) {
+    throw ApiError.forbidden('You do not have permission to download this certificate.');
+  }
+
+  if (!assignment.certificateFileKey) {
+    throw ApiError.notFound('No certificate file available.');
+  }
+
+  const result = await resolveDocumentStream({
+    getObjectStream,
+    provider: assignment.storageProvider || 'local',
+    key: assignment.certificateFileKey,
+    doc: assignment,
+    req,
+  });
+  sendDocumentStream(
+    req,
+    res,
+    {
+      _id: assignment._id,
+      mimeType: assignment.certificateMimeType,
+      originalName: assignment.certificateOriginalName || `training-certificate-${String(assignment._id)}`,
+    },
+    result,
+    { attachment: req.query.inline !== '1' },
+  );
 });

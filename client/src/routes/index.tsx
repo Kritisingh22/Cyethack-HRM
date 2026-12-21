@@ -92,6 +92,9 @@ const ProjectsPage = lazy(() =>
 const DocumentsPage = lazy(() =>
   import('@/features/documents/DocumentsPage').then((m) => ({ default: m.DocumentsPage })),
 );
+const FilesPage = lazy(() =>
+  import('@/features/files/FilesPage').then((m) => ({ default: m.FilesPage })),
+);
 const ReportsPage = lazy(() => import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })),
@@ -144,6 +147,7 @@ const PAGES: Record<string, ReactNode> = {
   Performance: <PerformancePage />,
   Projects: <ProjectsPage />,
   Documents: <DocumentsPage />,
+  Files: <FilesPage />,
   Reports: <ReportsPage />,
   Analytics: <AnalyticsPage />,
   Settings: <SettingsPage />,

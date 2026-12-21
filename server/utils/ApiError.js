@@ -15,5 +15,6 @@ class ApiError extends Error {
   static notFound(msg) { return new ApiError(404, msg || 'Not found'); }
   static conflict(msg, field) { return new ApiError(409, msg || 'Conflict', undefined, field); }
   static locked(msg) { return new ApiError(423, msg || 'Account locked'); }
+  static internal(msg) { return new ApiError(500, msg || 'Internal server error'); }
 }
 module.exports = ApiError;

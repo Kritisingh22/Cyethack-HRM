@@ -15,6 +15,7 @@ const {
 } = require('../utils/documentStream');
 const { bytesMatchDeclared, extensionOf } = require('../middleware/upload');
 const cfg = require('../config/env');
+const redactSensitive = require('../utils/redactSensitive');
 const {
   personalScopeFilter,
   isPersonalDocument,
@@ -165,10 +166,7 @@ exports.upload = catchAsync(async (req, res) => {
   // HR / MANAGER / ADMIN / SUPER_ADMIN must pick an employee. A document
   // with no employee is not allowed here.
   if (!employeeId) throw ApiError.badRequest('employeeId is required.');
-  const exists = await Employee.findById(employeeId).select('_id');
-  if (!exists) throw ApiError.notFound('Employee not found.');
-
-  const employee = await Employee.findById(employeeId);
+  const employee = await Employee.findById(employeeId).select('_id');
   if (!employee) throw ApiError.notFound('Employee not found.');
 
   const docCategory = category || 'personal';
@@ -214,7 +212,6 @@ exports.upload = catchAsync(async (req, res) => {
       originalName: file.originalname,
       mimeType: file.mimetype,
       fileExtension: extensionOf(file.originalname) || undefined,
-      bucketName: put.provider === 'cloudflare-r2' ? cfg.R2_BUCKET_NAME : undefined,
       description: String(req.body.description || '').slice(0, 1000) || undefined,
       size: put.size,
       uploadedBy: req.user._id,
@@ -226,7 +223,15 @@ exports.upload = catchAsync(async (req, res) => {
     try {
       await removeObject({ provider: put.provider, key: put.key });
     } catch (cleanupErr) {
-      console.error('[employee-documents] orphan cleanup failed for', put.driveFileId || put.key, cleanupErr.message);
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'employee_document.upload.compensation_failed',
+        requestId: req.requestId || undefined,
+        documentId: String(docId),
+        storageProvider: put.provider,
+        errorName: cleanupErr && cleanupErr.name ? cleanupErr.name : 'Error',
+        errorMessage: redactSensitive(cleanupErr && cleanupErr.message),
+      }));
       logAudit(req, {
         action: 'document.upload.orphan',
         targetType: 'Document',
@@ -234,8 +239,14 @@ exports.upload = catchAsync(async (req, res) => {
         description: `Metadata save failed and storage cleanup also failed (${put.provider}); needs reconciliation.`,
       });
     }
-    if (e && e.code === 11000) throw ApiError.conflict('This document already exists.');
-    throw e;
+    if (e && e.code === 11000) {
+      throw ApiError.conflict('This exact file already exists for this employee.');
+    }
+    if (e && e.name === 'ValidationError') {
+      throw ApiError.badRequest('Document details are invalid.');
+    }
+    if (e instanceof ApiError) throw e;
+    throw ApiError.internal('The document could not be saved. Please try again.');
   }
 
   logAudit(req, {
@@ -372,7 +383,7 @@ exports.delete = catchAsync(async (req, res) => {
   if (!canDelete) throw ApiError.forbidden('You do not have permission to delete this document.');
 
   // Retained categories (payroll/HR records) keep their bytes; everything else
-  // is removed from storage (recoverable via provider trash where supported) — never hard-deleted here.
+  // is removed from storage. Never report success when storage removal fails.
   const retain = document.retention === 'retain' || RETAIN_CATEGORIES.has(document.category);
   let storageAction = 'retained';
   if (!retain) {
@@ -380,14 +391,35 @@ exports.delete = catchAsync(async (req, res) => {
       const r = await removeObject({ provider: document.storageProvider || 'cloudflare-r2', key: document.storageKey });
       storageAction = r.mode === 'absent' ? 'already-absent' : r.mode === 'trashed' ? 'trashed' : 'deleted';
     } catch (e) {
-      storageAction = 'failed';
-      console.error('[employee-documents] storage removal failed for', String(document._id), e.message);
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'employee_document.delete.storage_failed',
+        requestId: req.requestId || undefined,
+        documentId: String(document._id),
+        provider: document.storageProvider || 'cloudflare-r2',
+        errorName: e && e.name ? e.name : 'Error',
+        errorMessage: redactSensitive(e && e.message),
+      }));
+      throw new ApiError(502, 'Could not delete the document from storage. Please try again.');
     }
   }
 
   document.uploadStatus = 'deleted';
   document.deletedAt = new Date();
-  await document.save();
+  try {
+    await document.save();
+  } catch (e) {
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'employee_document.delete.metadata_failed',
+      requestId: req.requestId || undefined,
+      documentId: String(document._id),
+      storageAction,
+      errorName: e && e.name ? e.name : 'Error',
+      errorMessage: redactSensitive(e && e.message),
+    }));
+    throw new ApiError(500, 'The document could not be removed from the register. Please try again.');
+  }
 
   logAudit(req, {
     action: 'document.delete',
@@ -413,6 +445,7 @@ exports.getSignedUrl = catchAsync(async (req, res) => {
   if (provider !== 'cloudflare-r2') {
     throw ApiError.forbidden('This document is stored with a legacy provider and cannot be accessed.');
   }
+  await requireStoredObject({ objectExists, provider, key: document.storageKey, doc: document, req });
   const disposition = req.query.inline === '1' || req.query.disposition === 'inline'
     ? 'inline'
     : 'attachment';

@@ -2,18 +2,14 @@ const express = require('express');
 const ctrl = require('../controllers/certificationController');
 const authenticate = require('../middleware/authenticate');
 const { requirePermission } = require('../middleware/authorize');
-const multer = require('multer');
+const { createUploader } = require('../middleware/upload');
 
 const router = express.Router();
 router.use(authenticate);
 
-const upload = multer({ 
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
-  fileFilter: (req, file, cb) => {
-    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
-    if (['application/pdf', 'image/jpeg', 'image/png'].includes(file.mimetype)) cb(null, true);
-    else cb(new Error('Invalid file type'));
-  },
+const upload = createUploader({
+  maxMb: 10,
+  allowed: new Set(['application/pdf', 'image/jpeg', 'image/png']),
 });
 
 router.get('/', ctrl.list);

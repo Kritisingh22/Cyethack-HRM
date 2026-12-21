@@ -27,6 +27,66 @@ Role-based HR portal: Express + MongoDB (Mongoose) backend and a React (Vite) fr
 - Permissions: `resources:write` granted to **Manager** and **HR** (added to `server/utils/permissions.js`).
 - The profile **Documents** section supports uploading a document (`POST /api/documents`) and downloading by reference.
 
+## Generic Files (Cloudflare R2)
+
+Signed-in users get a **Files** page (`/files`, linked in the sidebar for every role) for private generic file storage in Cloudflare R2.
+
+- **Routes:** `POST /api/files` (multipart field `file`), `GET /api/files`, `GET /api/files/:id/open-link`, `GET /api/files/:id/download-link`, `DELETE /api/files/:id`. Every route requires a real work-account login (`Authorization: Bearer <access token>`).
+- **Upload guardrails:** maximum 10 MB per file; only PDF, JPG/JPEG, PNG, DOCX and XLSX. The server checks the MIME allowlist, extension agreement and magic bytes before storing anything.
+- **Metadata:** the MongoDB `File` model stores `key` (internal R2 object key under `hrm/files/`), `originalName`, `type`, `size`, `uploadedBy` and `createdAt`. The `key` is unique and is stripped from every API response.
+- **Signed links:** Open/Download endpoints verify object-level access and that the R2 object still exists, then return a presigned URL valid for **5 minutes (300 seconds)**. Credentials and bucket configuration never reach the browser.
+- **Access rules:** `SUPER_ADMIN`, `ADMIN` and `HR` can see/open/delete all files. `MANAGER` can see/open/delete their own uploads plus uploads by users linked to employees in their team scope. `EMPLOYEE` can only see/open/delete their own uploads. Any authenticated user can upload.
+- **Demo sessions:** local demo sessions (not signed in to the HR server) see a sign-in-with-work-account notice instead of the live register.
+- **Files UI:** Upload opens a modal with a drag-and-drop zone, file picker, per-file upload progress, inline validation/errors and a safe retry flow. The list supports search, file-type filtering, Open/Download/Delete actions (Delete asks for confirmation), loading/empty/error states and summary counts.
+
+### Cloudflare dashboard setup (one-time)
+
+1. Sign in to the Cloudflare dashboard and open **R2 Object Storage**. Create a bucket (or reuse the existing bucket). Use a lowercase bucket name and keep the bucket **private** — do not enable the public `r2.dev` subdomain or attach a public custom domain.
+2. Find the **Account ID**: it is shown on the R2 Overview page and in the dashboard URL (`https://dash.cloudflare.com/<ACCOUNT_ID>/r2/...`). It is a 32-character hexadecimal value.
+3. Create a least-privilege token: **R2 > Manage R2 API Tokens > Create API Token**. Grant **Object Read & Write** only, set **Specify bucket(s)** to your bucket (never account-wide access), then create the token.
+4. Copy the **Access Key ID** and **Secret Access Key** from the token creation screen. The Secret Access Key is shown only once; if it is lost, roll/regenerate the token.
+5. Put these values only in the backend environment (`server/.env` locally or Render's Environment settings): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Never commit them or expose them through Vite/frontend variables. The S3 endpoint is derived automatically as `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`.
+
+### Local setup and connectivity test
+
+```powershell
+cd server
+Copy-Item .env.example .env    # then fill the R2_* values in server/.env
+npm run test:r2                # HeadBucket + Put/Head/Get/Delete under checks/
+npm run check:imports
+npm test                       # includes tests/files-api.test.js
+cd ..\client; npm install; npm run build
+cd ..; npm run build:client
+```
+
+From the repository root, `npm run test:r2` delegates to the server script. The test uses a temporary `checks/test-r2-<uuid>.bin` object, reads it back and compares bytes, deletes it, then verifies it is gone. On failure it prints a clear, secret-free reason and exits non-zero; it never prints R2 credentials, bucket/endpoint details, object keys or signed URLs. Existing deployments with the legacy `R2_BUCKET_NAME` variable still work, but `R2_BUCKET` is the canonical name.
+
+### Render setup
+
+`render.yaml` declares `DOCUMENT_STORAGE=cloudflare-r2` and prompts for `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` (all `sync: false`, so no values are stored in Git). In the Render service dashboard, open **Environment**, enter the four R2 values from Cloudflare (optionally `R2_SIGNED_URL_EXPIRY=300`), save, and redeploy. To verify connectivity after deploy, run `npm run test:r2` locally against the same bucket/credentials from `server/.env`, or run it in a Render Shell where the server environment is available. The browser only calls the same-origin `/api/files` endpoints; presigned R2 URLs are handed out per authorized request. Never add R2 credentials to frontend build variables, logs, or repository files.
+
+### Manual test checklist
+
+**Local**
+
+- [ ] `cd server; npm run test:r2` exits 0 and prints the success summary. With a missing/wrong credential or bucket, it exits non-zero with a clear safe message and no secret values.
+- [ ] Start the server (`npm run dev`) and client (`cd client; npm run dev`), sign in with a real work account, and open **Files**.
+- [ ] Empty register shows the empty state; upload a PDF and a PNG from the Upload modal and watch file-row plus overall progress; the list updates after upload.
+- [ ] Upload each remaining allowed type (JPG, DOCX, XLSX); verify PDF/JPG/PNG **Open** in a new tab and DOCX/XLSX **Open** downloads with an info toast. Verify **Download** downloads the original filename and **Delete** requires confirmation, removes the row, and R2 object, and survives a page refresh.
+- [ ] Validation: `.txt`/unsupported type, a renamed/spoofed PDF, and a file over 10 MB each show a clear error and store nothing in R2 or MongoDB.
+- [ ] Role/scope checks: Employee A cannot Open, Download or Delete Employee B's file (403); Employee B sees an empty list; a Manager sees own + direct-team uploads only; HR/Admin see all files. Verify Open/Download work only for authorized rows.
+- [ ] Signed links work from a new tab and expire after about 5 minutes; responses/network/console never contain R2 secret keys, bucket config or explicit `key` fields.
+- [ ] `cd server; npm test` (including `tests/files-api.test.js`) and `npm run build:client` (or the root `npm run build`) pass.
+- [ ] A demo/local session (not a real work-account login) shows the "Sign in with your work account" notice on `/files`.
+
+**Render**
+
+- [ ] `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` are set in Render Environment (not in Git); deployment is live and `GET /api/health` returns 200.
+- [ ] `npm run test:r2` passes with the production R2 credentials/bucket (run locally with the same values or from a Render Shell).
+- [ ] In the deployed portal, sign in and upload, list, Open, Download and delete PDF/JPG/PNG/DOCX/XLSX files; confirm objects appear/disappear under `hrm/files/` in the Cloudflare R2 bucket dashboard.
+- [ ] Cross-user/cross-team access returns 403; HR/Admin see all; a tampered or expired signed link fails after its 5-minute validity window.
+- [ ] Check browser Network/Console and Render logs during file actions: no R2 credentials or storage-key metadata leak. Demo sessions show the sign-in notice.
+
 ## Attendance
 
 - Mandatory check-in with consent + geolocation (server-side geofence via Haversine).
@@ -63,7 +123,7 @@ cd server
 npm test
 ```
 
-Runs against a real (in-memory) MongoDB with real JWTs from `/api/auth/login`: payslip PDF generation, attendance self-service, mandatory attendance + geofence + active time, payroll generation/authorization, documents (upload/download/IDOR/archive), documents-drive unit (fake Drive adapter), end-to-end RBAC, and role-workspace isolation.
+Runs against a real (in-memory) MongoDB with real JWTs from `/api/auth/login`: payslip PDF generation, attendance self-service, mandatory attendance + geofence + active time, payroll generation/authorization, documents (upload/download/IDOR/archive), documents-drive unit (fake Drive adapter), generic Files API (upload validation, role/team scoping, signed links, delete), end-to-end RBAC, and role-workspace isolation.
 
 The suite also asserts an employee **cannot** download another employee's document or payslip (403).
 
@@ -87,7 +147,7 @@ No `HOST`, `DB_TARGET`, database-name, frontend URL, frontend-dist, or CORS vari
 
 Optional integrations:
 
-- **Cloudflare R2** (durable document storage): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_ENDPOINT`. In `auto` mode, complete credentials enable R2. Keep the existing Render values if stored documents already use R2.
+- **Cloudflare R2** (durable document + generic file storage): `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (legacy alias `R2_BUCKET_NAME` is still accepted; the endpoint is derived from the account ID). In `auto` mode, complete credentials enable R2. Keep the existing Render values if stored documents already use R2.
 - **Google Drive**: `GOOGLE_DRIVE_FOLDER_ID` plus either `GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_FILE`, or the OAuth client ID, client secret, and refresh token when `GOOGLE_DRIVE_AUTH_MODE=oauth`.
 - **SMTP**: set `EMAIL_ENABLED=true`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`. Email remains disabled by default.
 - For a separately hosted frontend only, optionally set `CORS_ORIGINS` to a comma-separated list of explicitly trusted HTTPS origins. Leave it unset for same-origin requests.

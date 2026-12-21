@@ -28,6 +28,7 @@ const {
   PutObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
+  HeadBucketCommand,
 } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const cfg = require('../config/env');
@@ -91,7 +92,6 @@ function logOperationFailure(operation, error, diagnostics = {}) {
     level: 'error',
     event: 'r2.operation.failed',
     operation,
-    bucketName: cfg.R2_BUCKET_NAME || undefined,
     documentId: diagnostics.documentId,
     requestId: diagnostics.requestId,
     userId: diagnostics.userId,
@@ -186,14 +186,21 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
       Metadata: {
         originalname: String(originalName || ''),
         ...(appProperties ? Object.fromEntries(Object.entries(appProperties).map(([k, v]) => [k, String(v)])) : {}),
+        // Persist the content digest so the verification HEAD can prove the
+        // uploaded bytes are the bytes we hashed, not merely the same length.
+        sha256: checksum,
       },
     })));
     operation = 'HeadObject verification';
     const metadata = await withRetry(() => client().send(
       new HeadObjectCommand({ Bucket: cfg.R2_BUCKET_NAME, Key: safe }),
     ));
-    if (metadata.ContentLength !== buffer.length) {
+    if (Number(metadata.ContentLength) !== buffer.length) {
       throw new Error('R2 object verification failed: stored size does not match uploaded size.');
+    }
+    const storedSha256 = metadata.Metadata && metadata.Metadata.sha256;
+    if (!storedSha256 || String(storedSha256).toLowerCase() !== checksum) {
+      throw new Error('R2 object verification failed: stored checksum does not match uploaded bytes.');
     }
   } catch (error) {
     logOperationFailure(operation, error, diagnostics);
@@ -207,7 +214,6 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
           level: 'error',
           event: 'r2.upload.compensation_failed',
           operation: 'DeleteObject compensation',
-          bucketName: cfg.R2_BUCKET_NAME || undefined,
           documentId: diagnostics && diagnostics.documentId,
           requestId: diagnostics && diagnostics.requestId,
           errorName: cleanupError.name || 'Error',
@@ -261,6 +267,22 @@ async function getObjectStream({ provider, key }) {
   };
 }
 
+/** Construct the client (or fail) without exposing connection details. */
+function initializeClient() {
+  client();
+  return true;
+}
+
+async function checkConnectivity() {
+  if (!r2Configured()) {
+    throw new ApiError(503, 'Document storage is not configured on the server.');
+  }
+  await withRetry(() => client().send(
+    new HeadBucketCommand({ Bucket: cfg.R2_BUCKET_NAME }),
+  ));
+  return true;
+}
+
 /** Existence check (used by reconciliation; 404s are false, other errors throw). */
 async function objectExists({ provider, key }) {
   if (provider !== 'cloudflare-r2') return false;
@@ -278,10 +300,15 @@ async function objectExists({ provider, key }) {
   }
 }
 
-/** Delete an R2 object. Never throws for an already-absent file. */
+/** Delete an R2 object. Absent objects are a no-op, but an unconfigured
+ *  provider is an error — callers must never report a delete as successful. */
 async function removeObject({ provider, key }) {
-  if (provider !== 'cloudflare-r2') return { removed: false, mode: 'absent' };
-  if (!r2Configured()) return { removed: false, mode: 'absent' };
+  if (provider !== 'cloudflare-r2') {
+    throw new ApiError(400, 'Unsupported storage provider.');
+  }
+  if (!r2Configured()) {
+    throw new ApiError(503, 'Cloudflare R2 is not configured; object deletion cannot be performed.');
+  }
 
   try {
     await withRetry(() => client().send(
@@ -379,6 +406,8 @@ async function getSignedUploadUrl({
 
 module.exports = {
   r2Configured,
+  initializeClient,
+  checkConnectivity,
   createObjectKey,
   putObject,
   getObjectStream,

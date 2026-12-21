@@ -20,6 +20,7 @@ router.put('/me/profile', ctrl.updateOwnProfile);
 router.get('/', ctrl.list);
 router.get('/:id', ctrl.getOne);
 router.get('/:id/document', ctrl.getDocument);
+router.get('/:id/document/pdf', ctrl.getDocumentPdf);
 
 // writes need explicit permissions (HR / Admin / Super Admin via employees:write,
 // Manager via employees:update — team scoping is enforced in the controller)

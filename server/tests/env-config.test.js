@@ -46,6 +46,7 @@ function loadConfig(overrides = {}, removed = []) {
       'DOCUMENT_STORAGE: c.DOCUMENT_STORAGE,',
       'R2_ENDPOINT: c.R2_ENDPOINT,',
       'R2_PUBLIC_DEVELOPMENT_URL: c.R2_PUBLIC_DEVELOPMENT_URL,',
+      'R2_BUCKET: c.R2_BUCKET,',
       'R2_BUCKET_NAME: c.R2_BUCKET_NAME,',
       'R2_SIGNED_URL_EXPIRY: c.R2_SIGNED_URL_EXPIRY',
       '}));',
@@ -311,7 +312,44 @@ assert.equal(
   'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
 );
 assert.equal(r2WithBucketPath.R2_BUCKET_NAME, 'cyethackhrstorage');
+assert.equal(r2WithBucketPath.R2_BUCKET, 'cyethackhrstorage');
 assert.equal(r2WithBucketPath.R2_SIGNED_URL_EXPIRY, 300);
+
+const r2CanonicalBucket = parsed(loadConfig({
+  ...R2_ENV,
+  R2_BUCKET: 'canonical-files-bucket',
+  R2_BUCKET_NAME: '',
+}, ['R2_BUCKET_NAME']));
+assert.equal(r2CanonicalBucket.R2_BUCKET, 'canonical-files-bucket');
+assert.equal(r2CanonicalBucket.R2_BUCKET_NAME, 'canonical-files-bucket');
+
+const r2ProductionCanonical = parsed(loadConfig({
+  NODE_ENV: 'production',
+  MONGODB_URI: ATLAS_URI,
+  JWT_SECRET: ACCESS_SECRET,
+  JWT_REFRESH_SECRET: REFRESH_SECRET,
+  DOCUMENT_STORAGE: 'cloudflare-r2',
+  R2_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+  R2_ACCESS_KEY_ID: 'r2-access-key',
+  R2_SECRET_ACCESS_KEY: 'r2-secret-key',
+  R2_BUCKET: 'canonical-files-bucket',
+}, ['R2_BUCKET_NAME']));
+assert.equal(r2ProductionCanonical.R2_BUCKET, 'canonical-files-bucket');
+assert.equal(r2ProductionCanonical.R2_BUCKET_NAME, 'canonical-files-bucket');
+
+const r2ProductionMissingBucket = loadConfig({
+  NODE_ENV: 'production',
+  MONGODB_URI: ATLAS_URI,
+  JWT_SECRET: ACCESS_SECRET,
+  JWT_REFRESH_SECRET: REFRESH_SECRET,
+  DOCUMENT_STORAGE: 'cloudflare-r2',
+  R2_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+  R2_ACCESS_KEY_ID: 'r2-access-key',
+  R2_SECRET_ACCESS_KEY: 'r2-secret-key',
+}, ['R2_BUCKET', 'R2_BUCKET_NAME']);
+assert.notEqual(r2ProductionMissingBucket.status, 0);
+assert.match(r2ProductionMissingBucket.stderr, /Missing required environment variables: R2_BUCKET/);
+assert.doesNotMatch(r2ProductionMissingBucket.stderr, /r2-access-key|r2-secret-key/);
 
 const r2PublicDevUrl = parsed(loadConfig({
   ...R2_ENV,

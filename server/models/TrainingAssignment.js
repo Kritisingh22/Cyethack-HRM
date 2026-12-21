@@ -14,8 +14,21 @@ const trainingAssignmentSchema = new mongoose.Schema({
   },
   completedAt: { type: Date },
   certificateFileKey: { type: String },
+  certificateOriginalName: { type: String, trim: true, maxlength: 255 },
+  certificateMimeType: { type: String, maxlength: 100 },
+  certificateSize: { type: Number, min: 0 },
+  storageProvider: { type: String, enum: ['local', 'google-drive', 'cloudflare-r2'] },
+  checksum: { type: String },
 }, {
   timestamps: true,
+  toJSON: {
+    transform: (_doc, ret) => {
+      delete ret.certificateFileKey;
+      delete ret.checksum;
+      delete ret.__v;
+      return ret;
+    },
+  },
 });
 
 trainingAssignmentSchema.index({ employee: 1, training: 1 }, { unique: true });

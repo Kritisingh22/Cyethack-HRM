@@ -236,7 +236,6 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
         <div className="err">Select approval authority.</div>
       </div>
 
-      <div className="attach-note">Attachment (medical certificate, etc.) — upload is enabled once the backend is connected.</div>
 
       {errors.length ? (
         <div className="form-error show" role="alert" style={{ marginTop: 10 }}>

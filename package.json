@@ -10,7 +10,8 @@
     "guard:dist": "scripts/guard-frontend-dist.sh cyethack-hrm-portal:latest",
     "start": "npm --prefix server ci && node server/server.js",
     "dev": "npm --prefix server run dev & npm --prefix client run dev",
-    "test": "npm --prefix server test"
+    "test": "npm --prefix server test",
+    "test:r2": "npm --prefix server run test:r2"
   },
   "engines": {
     "node": ">=18"

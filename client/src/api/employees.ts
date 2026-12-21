@@ -2,6 +2,7 @@
    Employee API service
    ============================================================ */
 import { apiSend, apiGet, apiErrorMessage, type ApiError } from './services/http';
+import { apiRequest } from './client';
 
 export interface CreateEmployeeParams {
   fullName: string;
@@ -151,10 +152,20 @@ export async function getEmployeeProfile(employeeId: string) {
 }
 
 /**
- * Download employee profile documentation data for PDF generation.
+ * Download the server-generated employee profile PDF (authorized by the API).
  */
-export async function downloadEmployeeProfilePDF(employeeId: string) {
-  return apiGet(`/api/employees/${encodeURIComponent(employeeId)}/document`);
+export async function downloadEmployeeProfilePDF(employeeId: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await apiRequest(`/api/employees/${encodeURIComponent(employeeId)}/document/pdf`);
+  const blob = await res.blob();
+  if (!blob.size || blob.type.includes('json')) {
+    throw new Error('The server did not return a valid PDF document.');
+  }
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+  const filename = match
+    ? decodeURIComponent(match[1].replace(/"/g, '').trim())
+    : `Employee Profile - ${employeeId}.pdf`;
+  return { blob, filename };
 }
 
 /**
@@ -191,9 +202,4 @@ export async function setAccountStatus(employeeId: string, status: 'active' | 'i
 /** Activate a new-hire account using the one-time activation token. */
 export async function activateAccount(activationToken: string, newPassword: string) {
   return apiSend('POST', '/api/auth/activate-account', { activationToken, newPassword });
-}
-
-/** Download an offer letter (or any document) by reference ID. */
-export async function downloadOfferLetter(referenceId: string) {
-  return apiGet(`/api/documents/reference/${encodeURIComponent(referenceId)}/download`);
 }

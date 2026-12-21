@@ -136,33 +136,3 @@ export function downloadBlobUrl(url: string, filename: string): void {
   a.click();
   a.remove();
 }
-
-export interface ArchiveStatus {
-  archived: boolean;
-  documentId?: string;
-  uploadStatus?: string;
-  driveFileId?: string;
-  driveFolderId?: string;
-  storageProvider?: string;
-  fileSize?: number;
-  checksum?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  driveUploadStatus?: string;
-  uploadError?: string;
-  uploadAttempts?: number;
-}
-
-/** Fetch the archive status for a payslip (including Google Drive sync status). */
-export async function fetchArchiveStatus(id: string): Promise<ArchiveStatus> {
-  const res = await apiRequest(`/api/payroll/${encodeURIComponent(id)}/archive/status`);
-  return res.json();
-}
-
-/** Retry failed Google Drive upload for a payslip. */
-export async function retryDriveUpload(id: string): Promise<{ success: boolean; driveUrl?: string; driveFileId?: string }> {
-  const res = await apiRequest(`/api/payroll/${encodeURIComponent(id)}/archive/retry-drive`, {
-    method: 'POST',
-  });
-  return res.json();
-}

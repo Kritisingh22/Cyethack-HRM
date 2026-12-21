@@ -4,7 +4,7 @@
    Personal & job details, contact editing, this month's
    attendance, leave balance and personal documents.
    ============================================================ */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { Modal } from '@/components/ui/Modal';
 import { Avatar, EmptyState, Pill, Progress } from '@/components/ui/primitives';
@@ -50,6 +50,9 @@ export function ProfilePage() {
   const [docBusy, setDocBusy] = useState(false);
   const [docAction, setDocAction] = useState<string | null>(null);
   const [newDoc, setNewDoc] = useState<File | null>(null);
+  const uploadBusyRef = useRef(false);
+  const docActionRef = useRef(false);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   const refreshMyDocs = useCallback(async () => {
     if (!api) return;
@@ -78,10 +81,12 @@ export function ProfilePage() {
   }, [refreshMyDocs]);
 
   const uploadMyDoc = async (file: File) => {
+    if (uploadBusyRef.current) return;
     if (!me) {
       toast('No employee record is linked to your account.', 'error');
       return;
     }
+    uploadBusyRef.current = true;
     setDocBusy(true);
     try {
       const fd = new FormData();
@@ -96,17 +101,20 @@ export function ProfilePage() {
       }
       await apiUpload('POST', '/api/documents', fd);
       setNewDoc(null);
+      if (docInputRef.current) docInputRef.current.value = '';
       await refreshMyDocs();
       toast('Document uploaded.', 'success');
     } catch (err) {
       toast(documentErrorMessage(err), 'error');
     } finally {
+      uploadBusyRef.current = false;
       setDocBusy(false);
     }
   };
 
   const openServerDoc = async (doc: DocumentRecord) => {
-    if (docAction) return;
+    if (docActionRef.current) return;
+    docActionRef.current = true;
     setDocAction(`${doc.id}:open`);
     try {
       const result = await openDocumentView(doc.id, {
@@ -121,12 +129,14 @@ export function ProfilePage() {
     } catch (err) {
       toast(downloadErrorMessage(err), 'error');
     } finally {
+      docActionRef.current = false;
       setDocAction(null);
     }
   };
 
   const downloadServerDoc = async (doc: DocumentRecord) => {
-    if (docAction) return;
+    if (docActionRef.current) return;
+    docActionRef.current = true;
     setDocAction(`${doc.id}:download`);
     try {
       await downloadDocument(doc.id, {
@@ -136,6 +146,7 @@ export function ProfilePage() {
     } catch (err) {
       toast(downloadErrorMessage(err), 'error');
     } finally {
+      docActionRef.current = false;
       setDocAction(null);
     }
   };
@@ -404,10 +415,13 @@ export function ProfilePage() {
           <>
             {me ? <div className="form-2col" style={{ marginBottom: 10 }}>
               <input
+                ref={docInputRef}
                 id="pf-doc"
                 type="file"
                 className="input"
-                onChange={(e) => setNewDoc(e.target.files?.[0] ?? null)}
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.txt"
+                disabled={docBusy}
+                onChange={(e) => { setNewDoc(e.target.files?.[0] ?? null); e.target.value = ''; }}
               />
               <button
                 className="btn btn-primary"

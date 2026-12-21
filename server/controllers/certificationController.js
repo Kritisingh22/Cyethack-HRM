@@ -1,24 +1,63 @@
 'use strict';
+const mongoose = require('mongoose');
 const Certification = require('../models/Certification');
 const Employee = require('../models/Employee');
 const { putObject, createObjectKey, getObjectStream, removeObject } = require('../services/storage');
-const { contentDisposition } = require('../utils/contentDisposition');
+const { resolveDocumentStream, sendDocumentStream } = require('../utils/documentStream');
+const { bytesMatchDeclared } = require('../middleware/upload');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
 const { teamEmployeeIds } = require('../utils/teamScope');
+const redactSensitive = require('../utils/redactSensitive');
 
+async function myEmployeeId(user) {
+  const me = await Employee.findOne({
+    $or: [{ user: user._id }, { employeeId: user.employeeId }],
+  }).select('_id');
+  return me ? String(me._id) : null;
+}
+
+function employeeIdOf(cert) {
+  const emp = cert && cert.employee;
+  if (!emp) return null;
+  if (mongoose.isValidObjectId(emp)) return String(emp);
+  return emp._id ? String(emp._id) : null;
+}
+
+/**
+ * Object-level access for a certification. Works whether `employee` is a raw
+ * ObjectId or a populated document, and never trusts an unpopulated path for
+ * the employee-owner check.
+ */
 async function canAccessCertification(user, cert) {
-  if (String(cert.employee.user) === String(user._id)) return true;
+  if (!user || !cert) return false;
   if (['ADMIN', 'SUPER_ADMIN'].includes(user.role)) return true;
-  if (user.role === 'HR') {
-    const ids = await teamEmployeeIds(user);
-    return ids.some(id => String(id) === String(cert.employee._id));
+  const employeeId = employeeIdOf(cert);
+  if (!employeeId) return false;
+
+  if (user.role === 'EMPLOYEE') {
+    const meId = await myEmployeeId(user);
+    return !!meId && meId === employeeId;
   }
-  if (user.role === 'MANAGER') {
+  if (user.role === 'HR' || user.role === 'MANAGER') {
     const ids = await teamEmployeeIds(user);
-    return ids.some(id => String(id) === String(cert.employee._id));
+    return ids.some((id) => String(id) === employeeId);
+  }
+  return false;
+}
+
+async function canManageCertificationForEmployee(user, employeeId) {
+  if (!user || !employeeId) return false;
+  if (['ADMIN', 'SUPER_ADMIN'].includes(user.role)) return true;
+  if (user.role === 'EMPLOYEE') {
+    const meId = await myEmployeeId(user);
+    return !!meId && meId === String(employeeId);
+  }
+  if (user.role === 'HR' || user.role === 'MANAGER') {
+    const ids = await teamEmployeeIds(user);
+    return ids.some((id) => String(id) === String(employeeId));
   }
   return false;
 }
@@ -32,26 +71,18 @@ exports.list = catchAsync(async (req, res) => {
   const filter = {};
 
   if (employeeId) {
-    // Check access
-    if (req.user.role === 'EMPLOYEE') {
-      const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-      if (String(me?._id) !== String(employeeId)) {
-        throw ApiError.forbidden('You can only view your own certifications.');
-      }
-    } else if (req.user.role === 'MANAGER') {
-      const ids = await teamEmployeeIds(req.user);
-      if (!ids.some(id => String(id) === String(employeeId))) {
-        throw ApiError.forbidden('You can only view certifications for your team members.');
-      }
+    if (!mongoose.isValidObjectId(employeeId)) {
+      throw ApiError.badRequest('Invalid employee id.');
+    }
+    if (!(await canManageCertificationForEmployee(req.user, employeeId))) {
+      throw ApiError.forbidden('You do not have permission to view certifications for this employee.');
     }
     filter.employee = employeeId;
   } else if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    filter.employee = me?._id;
-  } else if (req.user.role === 'MANAGER') {
-    const ids = await teamEmployeeIds(req.user);
-    filter.employee = { $in: ids };
-  } else if (req.user.role === 'HR') {
+    const meId = await myEmployeeId(req.user);
+    // No linked employee record means no visible certifications.
+    filter.employee = meId ? meId : { $in: [] };
+  } else if (req.user.role === 'MANAGER' || req.user.role === 'HR') {
     const ids = await teamEmployeeIds(req.user);
     filter.employee = { $in: ids };
   }
@@ -90,40 +121,29 @@ exports.create = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to add certifications.');
   }
 
-  const { employeeId, name, issuer, issueDate, expiryDate, certificateFileKey, credentialId, credentialUrl } = req.body;
+  const { employeeId, name, issuer, issueDate, expiryDate, credentialId, credentialUrl } = req.body;
 
   if (!employeeId || !name || !issueDate) {
     throw ApiError.badRequest('employeeId, name, and issueDate are required.');
   }
-
-  const employee = await Employee.findById(employeeId);
-  if (!employee) throw ApiError.notFound('Employee not found.');
-
-  // Check permissions
-  if (req.user.role === 'EMPLOYEE') {
-    const me = await Employee.findOne({ $or: [{ user: req.user._id }, { employeeId: req.user.employeeId }] });
-    if (String(me?._id) !== String(employeeId)) {
-      throw ApiError.forbidden('You can only add certifications for yourself.');
-    }
-  } else if (req.user.role === 'MANAGER') {
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some(id => String(id) === String(employeeId))) {
-      throw ApiError.forbidden('You can only add certifications for your team members.');
-    }
-  } else if (req.user.role === 'HR') {
-    const ids = await teamEmployeeIds(req.user);
-    if (!ids.some(id => String(id) === String(employeeId))) {
-      throw ApiError.forbidden('You can only add certifications for your assigned employees.');
-    }
+  if (!mongoose.isValidObjectId(employeeId)) {
+    throw ApiError.badRequest('Invalid employeeId.');
   }
 
+  const employee = await Employee.findById(employeeId).select('_id employeeId');
+  if (!employee) throw ApiError.notFound('Employee not found.');
+
+  if (!(await canManageCertificationForEmployee(req.user, employeeId))) {
+    throw ApiError.forbidden('You do not have permission to add a certification for this employee.');
+  }
+
+  // Storage keys are only ever assigned by the authenticated upload endpoint.
   const cert = await Certification.create({
-    employee: employeeId,
+    employee: employee._id,
     name,
     issuer,
     issueDate,
     expiryDate,
-    certificateFileKey,
     credentialId,
     credentialUrl,
   });
@@ -146,23 +166,24 @@ exports.update = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to update this certification.');
   }
 
-  const { name, issuer, issueDate, expiryDate, certificateFileKey, credentialId, credentialUrl } = req.body;
+  const { name, issuer, issueDate, expiryDate, credentialId, credentialUrl } = req.body;
 
   if (name !== undefined) cert.name = name;
   if (issuer !== undefined) cert.issuer = issuer;
   if (issueDate !== undefined) cert.issueDate = issueDate;
   if (expiryDate !== undefined) cert.expiryDate = expiryDate;
-  if (certificateFileKey !== undefined) cert.certificateFileKey = certificateFileKey;
   if (credentialId !== undefined) cert.credentialId = credentialId;
   if (credentialUrl !== undefined) cert.credentialUrl = credentialUrl;
+  // certificateFileKey is intentionally not accepted from request bodies.
 
   await cert.save();
 
+  const employeeId = employeeIdOf(cert);
   logAudit(req, {
     action: 'certification.update',
     targetType: 'Certification',
     targetId: cert._id,
-    description: `Updated certification ${cert.name} for employee ${cert.employee.employeeId}`,
+    description: `Updated certification ${cert.name} for employee ${employeeId}`,
   });
 
   res.json({ certification: cert });
@@ -179,20 +200,48 @@ exports.delete = catchAsync(async (req, res) => {
   let storageRemoved = false;
   if (cert.certificateFileKey) {
     try {
-      const r = await removeObject({ provider: cert.storageProvider || 'local', key: cert.certificateFileKey });
+      const r = await removeObject({
+        provider: cert.storageProvider || 'local',
+        key: cert.certificateFileKey,
+      });
       storageRemoved = r.removed || r.mode === 'absent';
     } catch (e) {
-      console.error('[certifications] storage removal failed:', e.message);
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'certification.delete.storage_failed',
+        certificationId: String(cert._id),
+        requestId: req.requestId || undefined,
+        errorName: e && e.name ? e.name : 'Error',
+        errorMessage: redactSensitive(e && e.message),
+      }));
+      // Keep the metadata record intact when removal fails so the operation
+      // can be retried without orphaning the file.
+      throw new ApiError(502, 'Could not delete the certificate file from storage. Please try again.');
     }
   }
 
-  await cert.deleteOne();
+  const employeeId = employeeIdOf(cert);
+  const certName = cert.name;
+  try {
+    await cert.deleteOne();
+  } catch (e) {
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'certification.delete.metadata_failed',
+      certificationId: String(cert._id),
+      requestId: req.requestId || undefined,
+      storageRemoved,
+      errorName: e && e.name ? e.name : 'Error',
+      errorMessage: redactSensitive(e && e.message),
+    }));
+    throw new ApiError(500, 'The certification could not be removed. Please try again.');
+  }
 
   logAudit(req, {
     action: 'certification.delete',
     targetType: 'Certification',
     targetId: cert._id,
-    description: `Deleted certification ${cert.name} for employee ${cert.employee.employeeId}`,
+    description: `Deleted certification ${certName} for employee ${employeeId}`,
   });
 
   res.json({ ok: true, storageRemoved, message: 'Certification deleted.' });
@@ -208,24 +257,21 @@ exports.uploadCertificateFile = catchAsync(async (req, res) => {
 
   const file = req.file;
   if (!file) throw ApiError.badRequest('No file uploaded.');
+  if (!bytesMatchDeclared(file.mimetype, file.buffer)) {
+    throw ApiError.badRequest('The file content does not match its declared type.');
+  }
 
+  const employeeId = employeeIdOf(cert);
   const put = await putObject({
-    key: createObjectKey(`hrm/employees/${String(cert.employee)}`),
+    key: createObjectKey(`hrm/employees/${employeeId}`),
     buffer: file.buffer,
     contentType: file.mimetype,
     originalName: file.originalname,
-    appProperties: { certificationId: String(cert._id), employeeId: String(cert.employee) },
+    appProperties: { certificationId: String(cert._id), employeeId },
   });
 
-  // Replace the previous file (best effort — leftovers are recoverable).
-  if (cert.certificateFileKey) {
-    try {
-      await removeObject({ provider: cert.storageProvider || 'local', key: cert.certificateFileKey });
-    } catch (e) {
-      console.error('[certifications] old certificate removal failed:', e.message);
-    }
-  }
-
+  const previousKey = cert.certificateFileKey;
+  const previousProvider = cert.storageProvider;
   cert.certificateFileKey = put.key;
   cert.storageProvider = put.provider;
   cert.driveFileId = put.driveFileId || undefined;
@@ -233,12 +279,44 @@ exports.uploadCertificateFile = catchAsync(async (req, res) => {
   cert.certificateOriginalName = file.originalname;
   cert.certificateMimeType = file.mimetype;
   cert.certificateSize = put.size;
+
   try {
     await cert.save();
   } catch (e) {
-    // Metadata failed to save — do not leave a stray upload behind.
-    await removeObject({ provider: put.provider, key: put.key }).catch(() => {});
-    throw e;
+    // Metadata failed to save — remove the new object so no stray upload remains.
+    try {
+      await removeObject({ provider: put.provider, key: put.key });
+    } catch (cleanupErr) {
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'certification.upload.compensation_failed',
+        certificationId: String(cert._id),
+        requestId: req.requestId || undefined,
+        errorName: cleanupErr && cleanupErr.name ? cleanupErr.name : 'Error',
+        errorMessage: redactSensitive(cleanupErr && cleanupErr.message),
+      }));
+    }
+    if (e instanceof ApiError) throw e;
+    if (e && e.name === 'ValidationError') {
+      throw ApiError.badRequest('Certificate details are invalid.');
+    }
+    throw ApiError.internal('The certificate file could not be saved. Please try again.');
+  }
+
+  // Only replace/remove the previous object after the new metadata is durable.
+  if (previousKey && !(previousProvider === put.provider && previousKey === put.key)) {
+    try {
+      await removeObject({ provider: previousProvider || 'local', key: previousKey });
+    } catch (e) {
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'certification.old_file_cleanup_failed',
+        certificationId: String(cert._id),
+        requestId: req.requestId || undefined,
+        errorName: e && e.name ? e.name : 'Error',
+        errorMessage: redactSensitive(e && e.message),
+      }));
+    }
   }
 
   res.json({ certification: cert });
@@ -257,13 +335,22 @@ exports.download = catchAsync(async (req, res) => {
   }
 
   const provider = cert.storageProvider || 'local';
-  const { stream } = await getObjectStream({ provider, key: cert.certificateFileKey });
-  res.setHeader('Content-Type', cert.certificateMimeType || 'application/octet-stream');
-  if (cert.certificateSize) res.setHeader('Content-Length', String(cert.certificateSize));
-  res.setHeader('Content-Disposition', contentDisposition(cert.certificateOriginalName || `certificate-${String(cert._id)}`, req.query.inline !== '1'));
-  stream.on('error', (err) => {
-    console.error('[certifications] stream failed:', err.message);
-    res.destroy();
+  const result = await resolveDocumentStream({
+    getObjectStream,
+    provider,
+    key: cert.certificateFileKey,
+    doc: cert,
+    req,
   });
-  stream.pipe(res);
+  sendDocumentStream(
+    req,
+    res,
+    {
+      _id: cert._id,
+      mimeType: cert.certificateMimeType,
+      originalName: cert.certificateOriginalName || `certificate-${String(cert._id)}`,
+    },
+    result,
+    { attachment: req.query.inline !== '1' },
+  );
 });

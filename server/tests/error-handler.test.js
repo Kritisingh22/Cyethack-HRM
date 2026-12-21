@@ -54,7 +54,8 @@ async function main() {
     assert.equal(log.requestId, 'request-123');
     assert.equal(log.endpoint, '/api/documents');
     assert.equal(log.operation, 'r2.put-and-verify');
-    assert.equal(log.bucketName, 'test-bucket');
+    assert.equal('bucketName' in log, false);
+    assert.doesNotMatch(records[0], /test-bucket/);
     assert.equal(log.documentId, 'document-123');
     assert.equal(log.userId, 'user-123');
     assert.equal(log.userRole, 'HR');

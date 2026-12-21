@@ -84,7 +84,6 @@ function errorHandler(err, req, res, next) {
       endpoint: req.path,
       status,
       operation: req.documentOperation || undefined,
-      bucketName: req.storageBucket || undefined,
       documentId: req.documentId || undefined,
       userId: req.user && req.user._id ? String(req.user._id) : undefined,
       userRole: req.user && req.user.role ? req.user.role : undefined,
@@ -100,6 +99,7 @@ function errorHandler(err, req, res, next) {
   }
 
   res.status(status).json({
+    ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}),
     message,
     error: message,
     ...(req.requestId && status >= 500 ? { requestId: req.requestId } : {}),

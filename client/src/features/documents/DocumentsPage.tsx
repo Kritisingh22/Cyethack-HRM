@@ -98,6 +98,7 @@ function UploadDocumentModal({
   const [employeesLoading, setEmployeesLoading] = useState(false);
 
   const isDragging = useRef(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (mode !== 'personal') return;
@@ -124,6 +125,7 @@ function UploadDocumentModal({
   };
 
   const addFiles = (newFiles: File[]) => {
+    if (submittingRef.current) return;
     setError('');
     const valid = newFiles.filter((f) => {
       const allowed = [
@@ -142,10 +144,23 @@ function UploadDocumentModal({
     if (valid.length !== newFiles.length) {
       setError('Some files were skipped — unsupported type.');
     }
+    if (valid.length === 0) return;
     setFiles((prev) => [...prev, ...valid]);
+    // Keep progress/error state aligned with the selected files. The same
+    // index is used for each file's upload status below.
+    setUploadItems((prev) => [
+      ...prev,
+      ...valid.map((file) => ({
+        file,
+        preview: '',
+        progress: 0,
+        status: 'pending' as const,
+      })),
+    ]);
   };
 
   const removeFile = (index: number) => {
+    if (submittingRef.current) return;
     setFiles((prev) => prev.filter((_, i) => i !== index));
     setUploadItems((prev) => prev.filter((_, i) => i !== index));
   };
@@ -156,9 +171,12 @@ function UploadDocumentModal({
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) addFiles(Array.from(e.target.files));
+    // Allow selecting the same file again after removing or retrying it.
+    e.target.value = '';
   };
 
   const submit = async () => {
+    if (submittingRef.current) return;
     if (files.length === 0) {
       setError('Choose at least one file to upload.');
       return;
@@ -173,68 +191,86 @@ function UploadDocumentModal({
       return;
     }
 
+    submittingRef.current = true;
     setBusy(true);
     setError('');
 
-    // Upload files sequentially to avoid overwhelming the server.
+    const total = files.length;
+    const outcomes: Array<'done' | 'error'> = [];
     let failed = 0;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      setUploadItems((prev) =>
-        prev.map((item, idx) =>
-          idx === i ? { ...item, status: 'uploading' as const, progress: 0 } : item,
-        ),
-      );
-
-      try {
-        await officialUploadDocument({
-          file,
-          title: title || file.name,
-          category,
-          description: description || undefined,
-          ownerId: mode === 'personal' ? owner : null,
-          visibility: mode === 'company' ? 'all' : 'private',
-          onProgress: (percent) => {
-            setUploadItems((prev) =>
-              prev.map((item, idx) =>
-                idx === i ? { ...item, progress: percent } : item,
-              ),
-            );
-          },
-        });
-
+    try {
+      // Upload files sequentially to avoid overwhelming the server.
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
         setUploadItems((prev) =>
           prev.map((item, idx) =>
-            idx === i ? { ...item, status: 'done' as const, progress: 100 } : item,
+            idx === i ? { ...item, status: 'uploading' as const, progress: 0, error: undefined } : item,
           ),
         );
-      } catch (err) {
-        failed++;
-        setUploadItems((prev) =>
-          prev.map((item, idx) =>
-            idx === i
-              ? {
-                  ...item,
-                  status: 'error' as const,
-                  error: documentErrorMessage(err),
-                }
-              : item,
-          ),
+
+        try {
+          await officialUploadDocument({
+            file,
+            title: title || file.name,
+            category,
+            description: description || undefined,
+            ownerId: mode === 'personal' ? owner : null,
+            visibility: mode === 'company' ? 'all' : 'private',
+            onProgress: (percent) => {
+              setUploadItems((prev) =>
+                prev.map((item, idx) =>
+                  idx === i ? { ...item, progress: percent } : item,
+                ),
+              );
+            },
+          });
+
+          outcomes.push('done');
+          setUploadItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, status: 'done' as const, progress: 100 } : item,
+            ),
+          );
+        } catch (err) {
+          failed++;
+          outcomes.push('error');
+          setUploadItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i
+                ? {
+                    ...item,
+                    status: 'error' as const,
+                    error: documentErrorMessage(err),
+                  }
+                : item,
+            ),
+          );
+        }
+      }
+
+      if (failed === 0) {
+        toast(`${total} file(s) uploaded successfully.`, 'success');
+        setFiles([]);
+        setUploadItems([]);
+        setTitle('');
+        setDescription('');
+        setOwner('');
+        onClose();
+      } else {
+        // Only keep the failed files so a retry can never re-upload a file
+        // that already succeeded (the server would reject it as a duplicate).
+        setFiles(files.filter((_, i) => outcomes[i] === 'error'));
+        setUploadItems((prev) => prev.filter((_, i) => outcomes[i] === 'error'));
+        toast(
+          failed === total
+            ? `${failed} of ${total} upload(s) failed. Check the error and try again.`
+            : `${failed} of ${total} upload(s) failed. Successful files were saved; only failed files remain for retry.`,
+          'error',
         );
       }
-    }
-
-    setBusy(false);
-    if (failed === 0) {
-      toast(`${files.length} file(s) uploaded to Cloudflare R2.`, 'success');
-      setFiles([]);
-      setUploadItems([]);
-      setTitle('');
-      setDescription('');
-      setOwner('');
-      onClose();
-    } else {
-      toast(`${failed} of ${files.length} upload(s) failed.`, 'error');
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -294,7 +330,7 @@ function UploadDocumentModal({
             <Icon name="cloudUpload" size={14} /> Choose files
           </button>
           <span className="sub" style={{ marginLeft: 8 }}>
-            Drag & drop here, or browse. PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, JPG, PNG, TXT.
+            Drag &amp; drop here, or browse. PDF, DOC/DOCX, XLS/XLSX, JPG, PNG, GIF, TXT.
           </span>
         </div>
 
@@ -326,6 +362,7 @@ function UploadDocumentModal({
                     className="icon-btn icon-btn-sm"
                     onClick={() => removeFile(i)}
                     type="button"
+                    disabled={busy}
                     aria-label={`Remove ${file.name}`}
                   >
                     <Icon name="x" size={12} />
@@ -405,7 +442,8 @@ function UploadDocumentModal({
         </p>
       ) : null}
       <p className="sub" style={{ marginTop: 10 }}>
-        The file is stored in Cloudflare R2; the register keeps its metadata and
+        The file is stored by the server in the configured private document store;
+        the register keeps its metadata and
         access rules, and every view or download is authorised by the server.
       </p>
     </Modal>
@@ -422,6 +460,7 @@ export function DocumentsPage() {
   const [activeTab, setActiveTab] = useState<'company' | 'employee' | 'my'>('company');
   const [uploadMode, setUploadMode] = useState<'company' | 'personal'>('company');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const actionRef = useRef(false);
   const api = isApiSession();
   const role = user?.role;
   const isEmployee = role === 'EMPLOYEE';
@@ -581,11 +620,12 @@ export function DocumentsPage() {
 
   /** Row actions — server sessions stream files through the API. */
   const runAction = async (key: string, d: DocumentRecord) => {
-    if (busyAction) return;
+    if (actionRef.current) return;
     if (!api) {
       if (key === 'verify') verify(d);
       return;
     }
+    actionRef.current = true;
     setBusyAction(`${d.id}:${key}`);
     try {
       if (key === 'open') {
@@ -618,6 +658,7 @@ export function DocumentsPage() {
           : documentErrorMessage(err);
       toast(message, 'error');
     } finally {
+      actionRef.current = false;
       setBusyAction(null);
     }
   };
@@ -777,8 +818,8 @@ export function DocumentsPage() {
 
         <div className="card-foot">
           {api
-            ? 'Files are stored in Cloudflare R2 and streamed through the HR server — this register shows their metadata, access rules and verification status.'
-            : 'Upload and download are enabled once the backend file service is connected — this register tracks document metadata today.'}
+            ? 'Files are stored in the configured private document store and accessed through the authorised HR server - this register shows their metadata, access rules and verification status.'
+            : 'Demo mode keeps its documents only in this browser register; upload, view and download require a connected server session.'}
         </div>
       </section>
 

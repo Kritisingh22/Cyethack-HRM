@@ -27,6 +27,8 @@ const DYNAMIC_CLASS_SAFELIST = [
   /sidebar/, /topbar/, /logo(-img|-text|-name|-sub)?$/, /logout-/, /empty/, /card/, /sr-only/,
   /auth-(container|card|brand|mark|title|sub|field|inwrap|toggle|row|remember|hint|error|btn|demo)/,
   /nm$|^sl$/, /boot-splash/, /pulse/,
+  /* generic Files register (upload queue, drop zone, toolbar) */
+  /^files-/, /^file-/, /^drop-zone/,
   /* generic states */
   /active$/, /on$/, /read$/, /off$/, /done$/, /row-flash$/, /search-hit$/, /event$/, /as-button$/,
 ];

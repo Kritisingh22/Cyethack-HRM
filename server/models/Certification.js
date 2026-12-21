@@ -15,11 +15,20 @@ const certificationSchema = new mongoose.Schema({
   certificateOriginalName: { type: String, trim: true, maxlength: 255 },
   certificateMimeType: { type: String, maxlength: 100 },
   certificateSize: { type: Number, min: 0 },
-  storageProvider: { type: String, enum: ['local', 'google-drive'], default: 'local' },
+  storageProvider: { type: String, enum: ['local', 'google-drive', 'cloudflare-r2'], default: 'local' },
   driveFileId: { type: String },                  // Google Drive file ID (internal only)
   checksum: { type: String },                     // sha256 of the bytes
 }, {
   timestamps: true,
+  toJSON: {
+    transform: (_doc, ret) => {
+      delete ret.certificateFileKey;
+      delete ret.driveFileId;
+      delete ret.checksum;
+      delete ret.__v;
+      return ret;
+    },
+  },
 });
 
 certificationSchema.index({ employee: 1, expiryDate: 1 });

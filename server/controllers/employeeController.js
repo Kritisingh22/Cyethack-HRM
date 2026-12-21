@@ -28,7 +28,7 @@ const {
 } = require("../utils/employeeIdGenerator");
 const { hashToken, ttlToMs } = require("../utils/tokens");
 const RefreshToken = require("../models/RefreshToken");
-const { putObject, createObjectKey } = require("../services/storage");
+const { putObject, createObjectKey, removeObject } = require("../services/storage");
 const { PDFDocument, rgb, StandardFonts } = require('pdf-lib');
 const HR_ACCESS = ["HR", "ADMIN", "SUPER_ADMIN"];
 const canCreateEmployees = (role) => userHasPermission({ role, permissions: [] }, 'employees:write') || userHasPermission({ role, permissions: [] }, 'employees:update');
@@ -202,6 +202,62 @@ exports.getOne = catchAsync(async (req, res) => {
   });
 });
 
+function formatDocumentDate(v) {
+  if (!v) return 'Not provided';
+  try {
+    return new Date(v).toLocaleDateString('en-IN', {
+      day: 'numeric', month: 'long', year: 'numeric',
+    });
+  } catch { return String(v); }
+}
+
+function buildEmployeeDocumentData(emp, viewer) {
+  const salary = emp.salary;
+  const out = emp.toObject ? emp.toObject() : { ...emp };
+  const showSalary = canSeeSalary(viewer);
+
+  // Omit salary and bank details for unauthorized roles
+  if (!showSalary) {
+    delete out.salary;
+    delete out.bankName;
+    delete out.accountNumber;
+    delete out.ifsc;
+    delete out.accountHolderName;
+  }
+
+  return {
+    employeeId: out.employeeId,
+    fullName: out.fullName,
+    firstName: out.firstName || '',
+    lastName: out.lastName || '',
+    email: out.email || 'Not provided',
+    personalEmail: out.personalEmail || 'Not provided',
+    phone: out.phone || 'Not provided',
+    gender: out.gender || 'Not provided',
+    dateOfBirth: formatDocumentDate(out.dateOfBirth),
+    address: out.address || 'Not provided',
+    city: out.location || 'Not provided',
+    emergencyContact: out.emergencyContact || 'Not provided',
+    bloodGroup: out.bloodGroup || 'Not provided',
+    department: out.department || 'Not assigned',
+    designation: out.designation || 'Not assigned',
+    manager: out.manager || 'Not assigned',
+    employmentType: out.employmentType || 'Full-time',
+    workMode: out.workMode || 'On-site',
+    workLocation: out.workLocation || 'office',
+    joiningDate: formatDocumentDate(out.joiningDate),
+    status: out.status || 'Active',
+    grade: out.grade || 'Not provided',
+    salary: showSalary ? (salary != null ? salary : 'Not provided') : 'Restricted',
+    bankName: showSalary ? (out.bankName || 'Not provided') : 'Restricted',
+    accountNumber: showSalary ? (out.accountNumber || 'Not provided') : 'Restricted',
+    ifsc: showSalary ? (out.ifsc || 'Not provided') : 'Restricted',
+    accountHolderName: showSalary ? (out.accountHolderName || 'Not provided') : 'Restricted',
+    createdAt: formatDocumentDate(out.createdAt),
+    updatedAt: formatDocumentDate(out.updatedAt),
+  };
+}
+
 /* GET /api/employees/:id/document
  * Returns authorized employee documentation data for profile/PDF generation.
  * Salary and bank details are included only for payroll-authorized roles. */
@@ -213,61 +269,85 @@ exports.getDocument = catchAsync(async (req, res) => {
       "You do not have permission to view this employee's documents.",
     );
 
-  const salary = emp.salary;
-  const out = emp.toObject ? emp.toObject() : { ...emp };
+  res.json({
+    document: buildEmployeeDocumentData(emp, req.user),
+    generatedAt: new Date().toISOString(),
+  });
+});
 
-  // Omit salary and bank details for unauthorized roles
-  if (!canSeeSalary(req.user)) {
-    delete out.salary;
-    delete out.bankName;
-    delete out.accountNumber;
-    delete out.ifsc;
-    delete out.accountHolderName;
+/* GET /api/employees/:id/document/pdf
+ * Real server-generated PDF of the same authorized profile data. */
+exports.getDocumentPdf = catchAsync(async (req, res) => {
+  const emp = await findByIdOrEmployeeId(req.params.id);
+  if (!emp) throw ApiError.notFound("Employee not found.");
+  if (!canAccess(req.user, emp)) {
+    throw ApiError.forbidden("You do not have permission to download this employee's profile.");
   }
 
-  // Format dates for display
-  const formatDate = (v) => {
-    if (!v) return 'Not provided';
-    try {
-      return new Date(v).toLocaleDateString('en-IN', {
-        day: 'numeric', month: 'long', year: 'numeric',
-      });
-    } catch { return String(v); }
+  const data = buildEmployeeDocumentData(emp, req.user);
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([595.28, 841.89]);
+  const { width, height } = page.getSize();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const margin = 50;
+  const safe = (value) => String(value == null ? '' : value)
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+  const draw = (text, size = 10, bold = false, gap = 14) => {
+    const f = bold ? fontBold : font;
+    page.drawText(safe(text), { x: margin, y, size, font: f, color: rgb(0.1, 0.1, 0.1) });
+    y -= gap;
   };
 
-  const documentData = {
-    employeeId: out.employeeId,
-    fullName: out.fullName,
-    firstName: out.firstName || '',
-    lastName: out.lastName || '',
-    email: out.email || 'Not provided',
-    personalEmail: out.personalEmail || 'Not provided',
-    phone: out.phone || 'Not provided',
-    gender: out.gender || 'Not provided',
-    dateOfBirth: formatDate(out.dateOfBirth),
-    address: out.address || 'Not provided',
-    city: out.location || 'Not provided',
-    emergencyContact: out.emergencyContact || 'Not provided',
-    bloodGroup: out.bloodGroup || 'Not provided',
-    department: out.department || 'Not assigned',
-    designation: out.designation || 'Not assigned',
-    manager: out.manager || 'Not assigned',
-    employmentType: out.employmentType || 'Full-time',
-    workMode: out.workMode || 'On-site',
-    workLocation: out.workLocation || 'office',
-    joiningDate: formatDate(out.joiningDate),
-    status: out.status || 'Active',
-    grade: out.grade || 'Not provided',
-    salary: canSeeSalary(req.user) ? (salary != null ? salary : 'Not provided') : 'Restricted',
-    bankName: canSeeSalary(req.user) ? (out.bankName || 'Not provided') : 'Restricted',
-    accountNumber: canSeeSalary(req.user) ? (out.accountNumber || 'Not provided') : 'Restricted',
-    ifsc: canSeeSalary(req.user) ? (out.ifsc || 'Not provided') : 'Restricted',
-    accountHolderName: canSeeSalary(req.user) ? (out.accountHolderName || 'Not provided') : 'Restricted',
-    createdAt: formatDate(out.createdAt),
-    updatedAt: formatDate(out.updatedAt),
-  };
+  let y = height - margin;
+  draw('Employee Profile', 18, true, 24);
+  const rows = [
+    ['Employee ID', data.employeeId],
+    ['Full Name', data.fullName],
+    ['Email', data.email],
+    ['Personal Email', data.personalEmail],
+    ['Phone', data.phone],
+    ['Gender', data.gender],
+    ['Date of Birth', data.dateOfBirth],
+    ['Address', data.address],
+    ['City', data.city],
+    ['Emergency Contact', data.emergencyContact],
+    ['Blood Group', data.bloodGroup],
+    ['Department', data.department],
+    ['Designation', data.designation],
+    ['Manager', data.manager],
+    ['Employment Type', data.employmentType],
+    ['Work Mode', data.workMode],
+    ['Work Location', data.workLocation],
+    ['Joining Date', data.joiningDate],
+    ['Status', data.status],
+    ['Grade', data.grade],
+    ['Salary', data.salary],
+    ['Bank Name', data.bankName],
+    ['Account Number', data.accountNumber],
+    ['IFSC', data.ifsc],
+    ['Account Holder', data.accountHolderName],
+    ['Created At', data.createdAt],
+    ['Updated At', data.updatedAt],
+  ];
+  for (const [label, value] of rows) {
+    if (y < margin + 20) break;
+    const line = `${label}: ${value}`;
+    // Keep long values inside the printable width.
+    const maxChars = 95;
+    const text = line.length > maxChars ? `${line.slice(0, maxChars - 3)}...` : line;
+    draw(text, 10, false, 14);
+  }
+  draw(`Generated: ${new Date().toLocaleDateString('en-IN')}`, 8, false, 12);
 
-  res.json({ document: documentData, generatedAt: new Date().toISOString() });
+  const pdfBytes = await pdfDoc.save();
+  const filename = `Employee Profile - ${String(emp.employeeId || 'employee').replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Length', pdfBytes.length);
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(Buffer.from(pdfBytes));
 });
 
 /* POST /api/employees   (employees:write / employees:update)
@@ -1440,24 +1520,39 @@ async function generateAndStoreOfferLetter(emp, user, creator) {
     originalName,
   });
 
-  const doc = await Document.create({
-    title: `Offer Letter — ${emp.fullName}`,
-    category: 'Contract',
-    owner: emp._id,
-    employee: emp._id,
-    type: 'Offer Letter',
-    visibility: 'private',
-    scope: 'personal',
-    storageKey: stored.key,
-    originalName,
-    mimeType: 'application/pdf',
-    size: stored.size,
-    uploadedBy: user._id,
-    uploaderRole: creator.role,
-    storageProvider: stored.provider,
-    r2Key: stored.provider === 'cloudflare-r2' ? stored.key : undefined,
-    checksum: stored.checksum,
-  });
+  let doc;
+  try {
+    doc = await Document.create({
+      title: `Offer Letter — ${emp.fullName}`,
+      category: 'Contract',
+      owner: emp._id,
+      employee: emp._id,
+      type: 'Offer Letter',
+      visibility: 'private',
+      scope: 'personal',
+      storageKey: stored.key,
+      originalName,
+      mimeType: 'application/pdf',
+      size: stored.size,
+      uploadedBy: user._id,
+      uploaderRole: creator.role,
+      storageProvider: stored.provider,
+      r2Key: stored.provider === 'cloudflare-r2' ? stored.key : undefined,
+      checksum: stored.checksum,
+    });
+  } catch (error) {
+    // Metadata creation failed — remove the stored PDF so no orphan remains.
+    try {
+      await removeObject({ provider: stored.provider, key: stored.key });
+    } catch (cleanupErr) {
+      console.error('[employee.create] offer letter cleanup failed:', cleanupErr && cleanupErr.name ? cleanupErr.name : 'Error');
+    }
+    if (error instanceof ApiError) throw error;
+    if (error && error.name === 'ValidationError') {
+      throw ApiError.badRequest('Offer letter metadata is invalid.');
+    }
+    throw ApiError.internal('The offer letter could not be saved. Please try again.');
+  }
 
   return {
     documentId: doc._id,

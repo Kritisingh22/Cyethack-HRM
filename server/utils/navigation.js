@@ -8,7 +8,7 @@
  */
 const FULL = [
   'Dashboard', 'Employees', 'Attendance', 'Leave', 'Leave Approvals', 'Payroll',
-  'Recruitment', 'Performance', 'Projects', 'Documents', 'Reports', 'Analytics',
+  'Recruitment', 'Performance', 'Projects', 'Documents', 'Files', 'Reports', 'Analytics',
   'Notice Board', 'Helpdesk', 'Org Chart', 'Offboarding', 'Settings', 'My Profile'
 ];
 
@@ -18,13 +18,13 @@ const NAV = {
   HR: FULL,
   MANAGER: [
     'Dashboard', 'Employees', 'Attendance', 'Leave', 'Leave Approvals',
-    'Projects', 'Performance', 'Documents', 'Notice Board', 'Helpdesk', 'Org Chart', 'My Profile',
+    'Projects', 'Performance', 'Documents', 'Files', 'Notice Board', 'Helpdesk', 'Org Chart', 'My Profile',
     // Operational pages a manager may open for their own team (scoped server-side):
     'Team Task Calendar', 'My Tasks', 'Transfer Tickets', 'Offboarding', 'Reports', 'Analytics'
   ],
   EMPLOYEE: [
     'Dashboard', 'Attendance', 'Leave', 'Payroll', 'Projects',
-    'Documents', 'Notice Board', 'Helpdesk', 'Org Chart', 'My Profile'
+    'Documents', 'Files', 'Notice Board', 'Helpdesk', 'Org Chart', 'My Profile'
   ]
 };
 

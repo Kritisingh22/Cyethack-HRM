@@ -42,6 +42,7 @@ export const NAV: NavGroup[] = [
     label: 'More',
     items: [
       { page: 'Documents', icon: 'fileText' },
+      { page: 'Files', icon: 'copy' },
       { page: 'Reports', icon: 'barChart' },
       { page: 'Analytics', icon: 'chartPie' },
       { page: 'Settings', icon: 'settings' },
@@ -81,6 +82,7 @@ export const PAGE_PATH: Record<string, string> = {
   Performance: '/performance',
   Projects: '/projects',
   Documents: '/documents',
+  Files: '/files',
   Reports: '/reports',
   Analytics: '/analytics',
   Settings: '/settings',
@@ -122,6 +124,7 @@ const PAGES_MANAGER = [
   'My Tasks',
   // Team-scoped operational pages (server `navFor(MANAGER)` is the source of truth):
   'Documents',
+  'Files',
   'Reports',
   'Analytics',
   'Offboarding',
@@ -136,6 +139,7 @@ const PAGES_EMPLOYEE = [
   'Payroll',
   'Projects',
   'Documents',
+  'Files',
   'Notice Board',
   'Helpdesk',
   'Org Chart',

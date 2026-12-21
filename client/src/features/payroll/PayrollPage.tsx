@@ -24,11 +24,8 @@ import {
   downloadBlobUrl,
   fetchPayslipPdf,
   listMyOfficialPayslips,
-  fetchArchiveStatus,
-  retryDriveUpload,
   payslipErrorMessage,
   type OfficialPayslip,
-  type ArchiveStatus,
 } from '@/api/payslips';
 import { deptName, empName } from '@/lib/lookups';
 import { dateRange, niceDate, todayISO } from '@/lib/date';
@@ -104,7 +101,6 @@ export function PayrollPage() {
   const [adjBonus, setAdjBonus] = useState('0');
   const [adjDed, setAdjDed] = useState('0');
   const [runBusy, setRunBusy] = useState(false);
-  const [archiveStatus, setArchiveStatus] = useState<Map<string, ArchiveStatus>>(new Map());
 
   /* Real (HRM-API) sessions show the official server payslips: the same
      table layout, but every document is generated from the stored record.
@@ -112,16 +108,7 @@ export function PayrollPage() {
   const official = isApiSession();
   const [officialSlips, setOfficialSlips] = useState<OfficialPayslip[] | null>(official ? null : []);
   const [slipBusy, setSlipBusy] = useState<{ id: string; mode: 'view' | 'download' } | null>(null);
-
-  // Fetch archive status for a payslip
-  const fetchArchiveStatusForSlip = async (slipId: string) => {
-    try {
-      const status = await fetchArchiveStatus(slipId);
-      setArchiveStatus(prev => new Map(prev).set(slipId, status));
-    } catch (err) {
-      console.warn('Failed to fetch archive status:', err);
-    }
-  };
+  const slipBusyRef = useRef(false);
 
   useEffect(() => {
     if (!isSelf || !official || !myId) return;
@@ -294,7 +281,8 @@ export function PayrollPage() {
      (falling back to a direct download when popups are blocked).
      Used by employees for their own slips and by HR for scoped ones. */
   const openPayslipPdf = async (slipId: string) => {
-    if (slipBusy) return; // one document at a time
+    if (slipBusyRef.current) return; // one document at a time
+    slipBusyRef.current = true;
     setSlipBusy({ id: slipId, mode: 'view' });
     /* Reserve the tab while the click still counts as a user gesture —
        popup blockers drop window.open() calls made after an await. */
@@ -320,13 +308,15 @@ export function PayrollPage() {
       tab?.close();
       toast(payslipErrorMessage(err), 'error');
     } finally {
+      slipBusyRef.current = false;
       setSlipBusy(null);
     }
   };
 
   /* Fetch the same server-generated PDF and save it to the device. */
   const downloadPayslipPdf = async (slipId: string) => {
-    if (slipBusy) return; // one document at a time
+    if (slipBusyRef.current) return; // one document at a time
+    slipBusyRef.current = true;
     setSlipBusy({ id: slipId, mode: 'download' });
     try {
       const { blob, filename } = await fetchPayslipPdf(slipId);
@@ -337,6 +327,7 @@ export function PayrollPage() {
     } catch (err) {
       toast(payslipErrorMessage(err), 'error');
     } finally {
+      slipBusyRef.current = false;
       setSlipBusy(null);
     }
   };
@@ -417,41 +408,7 @@ export function PayrollPage() {
                 type="button"
               >
                 {slipBusy?.id === slip.id && slipBusy.mode === 'download' ? 'Preparing…' : 'Download PDF'}
-              </button>
-              {slip.id && archiveStatus.has(slip.id) && (
-                <>
-                  <span className="archive-status" style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
-                    {(() => {
-                      const status = archiveStatus.get(slip.id);
-                      if (!status || !status.archived) return null;
-                      const icons = {
-                        'drive_uploaded': { icon: 'checkCircle', color: 'var(--success)', label: 'Drive OK' },
-                        'drive_uploading': { icon: 'loader', color: 'var(--primary)', label: 'Syncing…' },
-                        'drive_failed': { icon: 'alertTriangle', color: 'var(--danger)', label: 'Drive Failed' },
-                        'server_saved': { icon: 'hardDrive', color: 'var(--muted)', label: 'Server Only' },
-                      };
-                      const iconInfo = icons[status.uploadStatus as keyof typeof icons] || { icon: 'helpCircle', color: 'var(--muted)', label: status.uploadStatus };
-                      return (
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: iconInfo.color }} title={iconInfo.label}>
-                          <Icon name={iconInfo.icon} size={12} />
-                        </span>
-                      );
-                    })()}
-                  </span>
-                  {archiveStatus.get(slip.id)?.uploadStatus === 'drive_failed' && (
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      disabled={slipBusy?.id === slip.id}
-                      onClick={() => slip.id && void retryDriveUpload(slip.id).then(() => fetchArchiveStatusForSlip(slip.id))}
-                      type="button"
-                      title="Retry Google Drive upload"
-                    >
-                      <Icon name="rotateCw" size={12} /> Retry
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+              </button>            </div>
           </td>
         </tr>
       ))
@@ -772,44 +729,7 @@ export function PayrollPage() {
                                     {slipBusy && slipBusy.id === row.officialId && slipBusy.mode === 'download'
                                       ? 'Preparing…'
                                       : 'Download PDF'}
-                                  </button>
-                                  {row.officialId && archiveStatus.has(row.officialId) && (
-                                    <>
-                                      <span className="archive-status" style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
-                                        {(() => {
-                                          const status = archiveStatus.get(row.officialId);
-                                          if (!status || !status.archived) return null;
-                                          const icons = {
-                                            'drive_uploaded': { icon: 'checkCircle', color: 'var(--success)', label: 'Drive OK' },
-                                            'drive_uploading': { icon: 'loader', color: 'var(--primary)', label: 'Syncing…' },
-                                            'drive_failed': { icon: 'alertTriangle', color: 'var(--danger)', label: 'Drive Failed' },
-                                            'server_saved': { icon: 'hardDrive', color: 'var(--muted)', label: 'Server Only' },
-                                          };
-                                          const iconInfo = icons[status.uploadStatus as keyof typeof icons] || { icon: 'helpCircle', color: 'var(--muted)', label: status.uploadStatus };
-                                          return (
-                                            <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: iconInfo.color }} title={iconInfo.label}>
-                                              <Icon name={iconInfo.icon} size={12} />
-                                            </span>
-                                          );
-                                        })()}
-                                      </span>
-                                      {archiveStatus.get(row.officialId)?.uploadStatus === 'drive_failed' && (
-                                        <button
-                                          className="btn btn-ghost btn-sm"
-                                          disabled={slipBusy?.id === row.officialId}
-                                          onClick={() => {
-                                            const slipId = row.officialId;
-                                            if (slipId) void retryDriveUpload(slipId).then(() => fetchArchiveStatusForSlip(slipId));
-                                          }}
-                                          type="button"
-                                          title="Retry Google Drive upload"
-                                        >
-                                          <Icon name="rotateCw" size={12} /> Retry
-                                        </button>
-                                      )}
-                                    </>
-                                  )}
-                                </div>
+                                  </button>                                </div>
                               </td>
                             </tr>
                           );

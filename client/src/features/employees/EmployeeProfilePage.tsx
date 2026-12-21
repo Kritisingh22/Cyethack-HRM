@@ -5,7 +5,7 @@
 
    Accessed from the Employees directory via the View action.
    ============================================================ */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '@/components/ui/Icon';
 import { Avatar, EmptyState, Pill, StatChip } from '@/components/ui/primitives';
@@ -27,6 +27,7 @@ export function EmployeeProfilePage() {
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const pdfBusyRef = useRef(false);
 
   const loadProfile = useCallback(async () => {
     if (!id) return;
@@ -121,26 +122,28 @@ export function EmployeeProfilePage() {
     : [];
 
   function downloadProfilePDF() {
-    if (!id) return;
+    if (!id || pdfBusyRef.current) return;
+    pdfBusyRef.current = true;
     setPdfBusy(true);
     downloadEmployeeProfilePDF(id)
-      .then(async (res: any) => {
-        const data = res.document || res;
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      .then(({ blob, filename }) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `employee-profile-${profile!.employeeId}.json`;
+        a.download = filename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast(`Profile data for ${profile!.name} downloaded.`, 'success');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        toast(`Profile PDF for ${profile!.name} downloaded.`, 'success');
       })
       .catch((err: any) => {
-        toast(err?.message || 'Failed to download profile data.', 'error');
+        toast(err?.message || 'Failed to download profile PDF.', 'error');
       })
-      .finally(() => setPdfBusy(false));
+      .finally(() => {
+        pdfBusyRef.current = false;
+        setPdfBusy(false);
+      });
   }
 
   return (

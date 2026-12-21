@@ -103,6 +103,20 @@ const __test = {
   },
 };
 
+const SUPPORTED_PROVIDERS = new Set(['local', 'google-drive', 'cloudflare-r2']);
+
+function assertProvider(provider) {
+  if (!SUPPORTED_PROVIDERS.has(provider)) {
+    throw new ApiError(400, 'Unsupported storage provider.');
+  }
+}
+
+/** Convert raw SDK/filesystem failures into a controlled API error. */
+function controlledStorageError(error) {
+  if (error instanceof ApiError) return error;
+  return new ApiError(502, 'Document storage is unavailable. Please try again.');
+}
+
 /* ---------------- operations ---------------- */
 
 /**
@@ -113,53 +127,78 @@ async function putObject({ key, buffer, contentType, originalName, appProperties
   if (!Buffer.isBuffer(buffer)) throw new ApiError(500, 'Upload payload must be a buffer.');
   const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
   const provider = activeProvider();
+  assertProvider(provider);
 
   if (provider === 'google-drive') {
     if (!driveConfigured()) throw new ApiError(503, 'Document storage is not configured on the server.');
     const drive = driveModule();
-    const file = await drive.uploadFile({
-      name: safeDriveName(key, originalName),
-      buffer,
-      mimeType: contentType || 'application/octet-stream',
-      parentId: cfg.GOOGLE_DRIVE_FOLDER_ID,
-      appProperties: { managedBy: 'cyethack-hrm', ...(appProperties || {}) },
-    });
-    return { provider, key: file.id, driveFileId: file.id, folderId: cfg.GOOGLE_DRIVE_FOLDER_ID, size: buffer.length, checksum };
+    try {
+      const file = await drive.uploadFile({
+        name: safeDriveName(key, originalName),
+        buffer,
+        mimeType: contentType || 'application/octet-stream',
+        parentId: cfg.GOOGLE_DRIVE_FOLDER_ID,
+        appProperties: { managedBy: 'cyethack-hrm', ...(appProperties || {}) },
+      });
+      return { provider, key: file.id, driveFileId: file.id, folderId: cfg.GOOGLE_DRIVE_FOLDER_ID, size: buffer.length, checksum };
+    } catch (error) {
+      throw controlledStorageError(error);
+    }
   }
 
   if (provider === 'cloudflare-r2') {
-    return r2.putObject({ key, buffer, contentType, originalName, appProperties, diagnostics });
+    try {
+      return await r2.putObject({ key, buffer, contentType, originalName, appProperties, diagnostics });
+    } catch (error) {
+      throw controlledStorageError(error);
+    }
   }
 
   const stored = safeKey(key);
   const full = filePath(stored);
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, buffer);
+  try {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, buffer);
+  } catch (error) {
+    try { fs.rmSync(full, { force: true }); } catch { /* best effort */ }
+    throw controlledStorageError(error);
+  }
   return { provider: 'local', key: stored, driveFileId: null, folderId: null, size: buffer.length, checksum };
 }
 
 /** Readable stream of the stored bytes. Missing files → 404 ApiError. */
 async function getObjectStream({ provider, key }) {
+  assertProvider(provider);
   if (provider === 'google-drive') {
     if (!driveConfigured()) throw new ApiError(503, 'Document storage is not configured on the server.');
     // Drive's media stream does not expose a reliable length; the controller
     // simply omits Content-Length in that case.
-    return {
-      stream: await driveModule().getFileStream(key),
-      contentLength: undefined,
-      contentType: undefined,
-    };
+    try {
+      return {
+        stream: await driveModule().getFileStream(key),
+        contentLength: undefined,
+        contentType: undefined,
+      };
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw controlledStorageError(error);
+    }
   }
   if (provider === 'cloudflare-r2') {
-    return r2.getObjectStream({ provider, key });
+    try {
+      return await r2.getObjectStream({ provider, key });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw controlledStorageError(error);
+    }
   }
-  const full = filePath(key);
+  const full = filePath(safeKey(key));
   let stat;
   try {
     stat = await fs.promises.stat(full);
   } catch (error) {
     if (error && error.code === 'ENOENT') throw ApiError.notFound('File is missing on the server.');
-    throw error;
+    throw controlledStorageError(error);
   }
   return {
     stream: fs.createReadStream(full),
@@ -170,48 +209,86 @@ async function getObjectStream({ provider, key }) {
 
 /** Existence check (used by reconciliation; 404s are false, other errors throw). */
 async function objectExists({ provider, key }) {
+  assertProvider(provider);
   if (provider === 'google-drive') {
     if (!driveConfigured()) throw new ApiError(503, 'Document storage is not configured on the server.');
-    return driveModule().fileExists(key);
+    try {
+      return await driveModule().fileExists(key);
+    } catch (error) {
+      throw controlledStorageError(error);
+    }
   }
   if (provider === 'cloudflare-r2') {
-    return r2.objectExists({ provider, key });
+    try {
+      return await r2.objectExists({ provider, key });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw controlledStorageError(error);
+    }
   }
-  return fs.existsSync(filePath(key));
+  return fs.existsSync(filePath(safeKey(key)));
 }
 
-/** Delete/trash a stored object. Never throws for an already-absent file. */
+/** Delete/trash a stored object. Never reports success for an unavailable provider. */
 async function removeObject({ provider, key }) {
+  assertProvider(provider);
   if (provider === 'google-drive') {
-    if (!driveConfigured()) return { removed: false, mode: 'absent' };
+    if (!driveConfigured()) throw new ApiError(503, 'Document storage is not configured on the server.');
     try {
       await driveModule().trashFile(key);
       return { removed: true, mode: 'trashed' };
     } catch (e) {
       if (e instanceof ApiError && e.statusCode === 404) return { removed: false, mode: 'absent' };
-      throw e;
+      throw controlledStorageError(e);
     }
   }
   if (provider === 'cloudflare-r2') {
-    return r2.removeObject({ provider, key });
+    try {
+      return await r2.removeObject({ provider, key });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw controlledStorageError(error);
+    }
   }
-  const full = filePath(key);
-  const existed = fs.existsSync(full);
-  fs.rmSync(full, { force: true });
-  return { removed: existed, mode: existed ? 'deleted' : 'absent' };
+  const full = filePath(safeKey(key));
+  try {
+    const existed = fs.existsSync(full);
+    fs.rmSync(full, { force: true });
+    return { removed: existed, mode: existed ? 'deleted' : 'absent' };
+  } catch (error) {
+    throw controlledStorageError(error);
+  }
 }
 
 /** Generate a short-lived signed URL for authorized download/preview (R2 only). */
 async function getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType }) {
-  return r2.getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType });
+  try {
+    return await r2.getSignedDownloadUrl({ key, expiresIn, disposition, filename, contentType });
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw controlledStorageError(error);
+  }
 }
 
 async function getSignedUploadUrl(options) {
-  return r2.getSignedUploadUrl(options);
+  try {
+    return await r2.getSignedUploadUrl(options);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw controlledStorageError(error);
+  }
 }
 
 async function getObjectMetadata({ provider, key }) {
-  if (provider === 'cloudflare-r2') return r2.getObjectMetadata({ provider, key });
+  assertProvider(provider);
+  if (provider === 'cloudflare-r2') {
+    try {
+      return await r2.getObjectMetadata({ provider, key });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw controlledStorageError(error);
+    }
+  }
   throw new ApiError(400, 'Metadata reads are only available for Cloudflare R2 objects.');
 }
 

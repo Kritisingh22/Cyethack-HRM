@@ -2,18 +2,14 @@ const express = require('express');
 const ctrl = require('../controllers/trainingController');
 const authenticate = require('../middleware/authenticate');
 const { requirePermission } = require('../middleware/authorize');
-const multer = require('multer');
+const { createUploader } = require('../middleware/upload');
 
 const router = express.Router();
 router.use(authenticate);
 
-const upload = multer({ 
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
-  fileFilter: (req, file, cb) => {
-    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png'];
-    if (['application/pdf', 'image/jpeg', 'image/png'].includes(file.mimetype)) cb(null, true);
-    else cb(new Error('Invalid file type'));
-  },
+const upload = createUploader({
+  maxMb: 10,
+  allowed: new Set(['application/pdf', 'image/jpeg', 'image/png']),
 });
 
 // Trainings
@@ -29,5 +25,6 @@ router.get('/assignments/:id', ctrl.getAssignment);
 router.post('/assignments', requirePermission('trainingAssignments:write'), ctrl.assignTraining);
 router.put('/assignments/:id', requirePermission('trainingAssignments:write'), ctrl.updateAssignmentStatus);
 router.post('/assignments/:id/certificate', upload.single('file'), ctrl.uploadCertificate);
+router.get('/assignments/:id/certificate', ctrl.downloadCertificate);
 
 module.exports = router;

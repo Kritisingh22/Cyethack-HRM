@@ -8,12 +8,12 @@ const Leave = require('../models/Leave');
 const WorkCalendarPolicy = require('../models/WorkCalendarPolicy');
 const cfg = require('../config/env');
 const { buildPayslipPdf, payslipFilename, maskAccount } = require('../services/payslipPdf');
-const { putObject, createObjectKey, removeObject } = require('../services/storage');
 const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { logAudit } = require('../utils/audit');
 const { userHasPermission } = require('../utils/permissions');
 const { teamEmployeeIds } = require('../utils/teamScope');
+const redactSensitive = require('../utils/redactSensitive');
 
 const MANAGEMENT_DEPTS = ['Project Management', 'Management'];
 const HR_ROLES = ['ADMIN', 'SUPER_ADMIN'];
@@ -161,7 +161,13 @@ exports.update = catchAsync(async (req, res) => {
         const full = await loadAuthorizedPayslip(req);
         await archivePayslipFor(req, full);
       } catch (e) {
-        console.error('[payroll] payslip auto-archive failed:', e.message);
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'payroll.payslip.auto_archive_failed',
+          requestId: req.requestId || undefined,
+          errorName: e && e.name ? e.name : 'Error',
+          errorMessage: redactSensitive(e && e.message),
+        }));
       }
     })();
   }
@@ -570,6 +576,7 @@ function sendPayslipPdf(res, bytes, filename, { download = false } = {}) {
   );
   res.setHeader('Content-Length', buffer.length);
   res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.send(buffer);
 }
 
@@ -586,7 +593,7 @@ exports.payslipPdf = catchAsync(async (req, res) => {
       currency: cfg.PAYROLL_CURRENCY,
     });
     sendPayslipPdf(res, bytes, payslipFilename(slip.employee.employeeId, slip.period), {
-      download: req.query.download !== '0'
+      download: req.query.download === '1'
     });
   } catch (err) {
     console.error('[payroll] Payslip PDF generation failed:', err.message);
@@ -611,15 +618,21 @@ exports.downloadPDF = catchAsync(async (req, res) => {
     throw ApiError.internal('Failed to generate payslip PDF. Please try again or contact HR.');
   }
   
-  // Archive the payslip automatically on download (includes Google Drive upload if configured)
+  // Archive the payslip automatically on download. Archiving is best-effort
+  // here: the payslip itself is generated from the authorized payroll record
+  // and must remain downloadable even while object storage is unavailable.
   try {
     const { archivePayslip } = require('../services/payslipArchive');
-    await archivePayslip(slip._id, req.user._id, req.user.role, {
-      uploadToDrive: true,
-      skipDriveOnFailure: true // Don't fail the download if Drive upload fails
-    });
+    await archivePayslip(slip._id, req.user._id, req.user.role);
   } catch (archiveError) {
-    console.error('[payroll] Archive failed during download:', archiveError.message);
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'payroll.archive_on_download_failed',
+      requestId: req.requestId || undefined,
+      payrollId: String(slip._id),
+      errorName: archiveError && archiveError.name ? archiveError.name : 'Error',
+      errorMessage: redactSensitive(archiveError && archiveError.message),
+    }));
     // Continue with download even if archiving fails
   }
   
@@ -630,65 +643,20 @@ exports.downloadPDF = catchAsync(async (req, res) => {
 
 /* ---------------- payslip archive (object storage) ---------------- */
 
-/** Generate + store the payslip PDF as a private, retained Document. */
+/* Generate + store the payslip PDF as a private, retained Document. Delegates
+ * to the shared archive service so the API, automatic download archiving and
+ * retry all use the same verification/compensation/missing-object repair path. */
 async function archivePayslipFor(req, slip) {
-  const filename = payslipFilename(slip.employee.employeeId, slip.period);
-  // Idempotent: reuse an existing active archive for this payslip.
-  const existing = await Document.findOne({
-    relatedModel: 'Payroll',
-    relatedId: slip._id,
-    uploadStatus: 'active',
-  }).select('_id');
-  if (existing) return { existing: true, documentId: existing._id };
-
-  const bytes = await buildPayslipPdf({
-    payroll: slip,
-    employee: slip.employee,
-    salaryStructure: slip.salaryStructure,
-    company: companyProfile(),
-    currency: cfg.PAYROLL_CURRENCY,
-  });
-  const buffer = Buffer.from(bytes);
-  const docId = new mongoose.Types.ObjectId();
-  const put = await putObject({
-    key: createObjectKey(`hrm/payslips/${slip.employee.employeeId}`),
-    buffer,
-    contentType: 'application/pdf',
-    originalName: filename,
-    appProperties: {
-      documentId: String(docId),
-      payrollId: String(slip._id),
-      employeeId: String(slip.employee._id),
-    },
-  });
-
-  try {
-    const document = await Document.create({
-      _id: docId,
-      title: filename,
-      employee: slip.employee._id,
-      owner: slip.employee._id,
-      scope: 'personal',
-      type: `Payslip ${slip.period}`,
-      category: 'payslip',
-      storageKey: put.key,
-      storageProvider: put.provider,
-      checksum: put.checksum,
-      retention: 'retain',
-      originalName: filename,
-      mimeType: 'application/pdf',
-      size: put.size,
-      uploadedBy: req.user._id,
-      uploaderRole: req.user.role,
-      visibility: 'private',
-      relatedModel: 'Payroll',
-      relatedId: slip._id,
-    });
-    return { existing: false, document };
-  } catch (e) {
-    await removeObject({ provider: put.provider, key: put.key }).catch(() => {});
-    throw e;
+  const { archivePayslip } = require('../services/payslipArchive');
+  const result = await archivePayslip(slip._id, req.user._id, req.user.role);
+  if (result.alreadyExists) {
+    return { existing: true, documentId: result.documentId };
   }
+  const document = await Document.findById(result.documentId);
+  if (!document) {
+    throw new ApiError(500, 'Payslip archive metadata could not be loaded.');
+  }
+  return { existing: false, document };
 }
 
 /* POST /api/payroll/:id/payslip/archive — file the generated payslip PDF into
@@ -725,17 +693,28 @@ exports.archivePayslipPdf = catchAsync(async (req, res) => {
 // Alias for route compatibility
 exports.generate = exports.generatePayslip;
 
-// Get archive status for a payslip (including Google Drive sync status)
+// Get archive status for a payslip (object-level payroll read authorization)
 exports.getArchiveStatus = catchAsync(async (req, res) => {
+  const slip = await loadAuthorizedPayslip(req);
   const { getArchiveStatus } = require('../services/payslipArchive');
-  const status = await getArchiveStatus(req.params.id);
+  const status = await getArchiveStatus(String(slip._id));
   res.json(status);
 });
 
-// Retry failed R2 upload for a payslip
+// Retry/repair a failed or missing payslip archive upload
 exports.retryDriveUpload = catchAsync(async (req, res) => {
+  const slip = await loadAuthorizedPayslip(req);
+  if (!(await canWritePayrollOf(req.user, slip.employee._id))) {
+    throw ApiError.forbidden('You are not authorized to retry this payslip archive.');
+  }
   const { retryR2Upload } = require('../services/payslipArchive');
-  const result = await retryR2Upload(req.params.id, req.user._id, req.user.role);
+  const result = await retryR2Upload(String(slip._id), req.user._id, req.user.role);
+  logAudit(req, {
+    action: 'payslip.archive.retry',
+    targetType: 'Payroll',
+    targetId: slip._id,
+    description: `Repaired payslip archive for ${slip.employee.employeeId} ${slip.period}`,
+  });
   res.json(result);
 });
 

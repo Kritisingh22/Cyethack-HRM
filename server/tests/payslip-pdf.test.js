@@ -154,8 +154,8 @@ function pdfText(buffer) {
         parsedOwn.getPageCount() > 0,
     );
     ok(
-      "4. default Download PDF response is an attachment with the safe filename",
-      /^attachment; filename="Payslip_CY0525RS109_August_2026\.pdf"$/.test(
+      "4. default payslip PDF response is inline with the safe filename",
+      /^inline; filename="Payslip_CY0525RS109_August_2026\.pdf"$/.test(
         own.headers.get("content-disposition") || "",
       ),
     );

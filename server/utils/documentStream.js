@@ -26,8 +26,20 @@ function logStorageFailure(req, doc, error) {
 
 async function markMissing(doc) {
   if (!doc) return;
+  // Certifications/training records do not have an archive-status field;
+  // leaving those schemas untouched avoids attaching unknown paths.
+  if (!doc.schema || !doc.schema.path('uploadStatus')) return;
+  if (doc.uploadStatus === 'missing') return;
   doc.uploadStatus = 'missing';
-  await doc.save().catch(() => {});
+  await doc.save().catch((error) => {
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'document.missing_status_save_failed',
+      documentId: doc && doc._id ? String(doc._id) : undefined,
+      errorName: error && error.name ? error.name : 'Error',
+      errorMessage: redactSensitive(error && error.message),
+    }));
+  });
 }
 
 /** Resolve a readable stream, translating storage failures into API errors. */

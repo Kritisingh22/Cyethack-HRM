@@ -142,6 +142,28 @@ documentSchema.index({ driveFileId: 1 }, { sparse: true });
 documentSchema.index({ employee: 1, createdAt: -1 });
 documentSchema.index({ employee: 1, category: 1 });
 documentSchema.index({ relatedModel: 1, relatedId: 1 }, { sparse: true });
+// One active archive per generated payroll record; concurrent downloads must
+// not mint two active payslip archive records for the same payroll entry.
+documentSchema.index(
+  { relatedModel: 1, relatedId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { relatedModel: 'Payroll', uploadStatus: 'active' },
+    name: 'uniq_active_payroll_archive',
+  },
+);
+// Concurrent duplicate uploads race past the application-level lookup; this
+// partial unique index makes exact duplicate protection atomic. Records that
+// are archived/deleted (or flagged missing) are excluded so a subject may
+// re-file the same bytes later.
+documentSchema.index(
+  { owner: 1, category: 1, checksum: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { uploadStatus: 'active' },
+    name: 'uniq_active_owner_category_checksum',
+  },
+);
 
 /** Mint the public reference (DOC-YYYY-000001) before save when missing. */
 documentSchema.pre('save', async function (next) {
