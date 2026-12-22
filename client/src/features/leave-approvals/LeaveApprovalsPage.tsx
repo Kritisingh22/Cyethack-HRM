@@ -1,10 +1,12 @@
 /* ============================================================
-   Leave Approvals — the decision queue for HR and managers.
+   Leave Approvals — the decision queue for managers, HR and Admins.
 
-   Approve or reject pending requests with a note; decisions flow
-   straight into the leave calendar and attendance register.
+   Pending requests are filtered to those assigned to the current
+   user's role/person (Admin/Super Admin may override any pending
+   request). Decisions carry an optional note and the table updates
+   immediately from the refreshed leave records.
    ============================================================ */
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { Modal } from '@/components/ui/Modal';
 import { EmpCell, EmptyState, Pill, StatRow, Tabs } from '@/components/ui/primitives';
@@ -13,42 +15,58 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { teamIds } from '@/lib/lookups';
 import { LEAVE_TYPES, requestOn } from '@/lib/attendance';
+import { authorityBadgeStyle, isAdminRole, sentToLabel } from '@/lib/leaveApproval';
 import { dateRange, niceDate, stampText, todayISO } from '@/lib/date';
 import type { LeaveRequest } from '@/types';
+
+type ApprovalTab = 'Pending' | 'Approved' | 'Rejected';
 
 export function LeaveApprovalsPage() {
   const { data, dispatch, audit, notify } = useApp();
   const { user } = useAuth();
   const { toast } = useToast();
   const myId = user?.employeeId ?? '';
-  const [tab, setTab] = useState<'pending' | 'decided'>('pending');
+  const role = user?.role;
+  const [tab, setTab] = useState<ApprovalTab>('Pending');
   const [typeFilter, setTypeFilter] = useState('all');
   const [deciding, setDeciding] = useState<LeaveRequest | null>(null);
   const [approve, setApprove] = useState(true);
   const [note, setNote] = useState('');
 
-  const scopeIds = useMemo(() => {
-    if (user?.portal === 'manager' && myId) return teamIds(data.employees, myId);
-    return null;
-  }, [user?.portal, myId, data.employees]);
+  const managerTeam = role === 'MANAGER' && myId ? teamIds(data.employees, myId) : null;
+  const scopeIds = managerTeam;
 
-  const inScope = (r: LeaveRequest) => scopeIds === null || scopeIds.has(r.employeeId);
+  const employeeOf = (r: LeaveRequest) => data.employees.find((e) => e.id === r.employeeId);
 
-  // Check if the current user is the correct approver based on approvalAuthority
-  const canDecideRequest = (r: LeaveRequest) => {
-    if (r.status !== 'Pending') return false;
-    if (!inScope(r)) return false;
+  const isManagerAssigned = (r: LeaveRequest): boolean => {
+    if (r.approvalAuthority !== 'Manager') return false;
+    if (r.assignedApproverId) return r.assignedApproverId === user?.id;
+    const emp = employeeOf(r);
+    return Boolean(myId && emp?.manager === myId);
+  };
 
-    const isHR = user?.portal === 'hr';
-    const isManager = user?.portal === 'manager';
-
-    if (r.approvalAuthority === 'HR') {
-      // Only HR can approve/reject HR-assigned requests
-      return isHR;
-    } else if (r.approvalAuthority === 'Manager') {
-      // Only the assigned manager can approve/reject manager-assigned requests
-      return isManager && r.employee?.manager === myId;
+  const isAssignedToMe = (r: LeaveRequest, forPending = false): boolean => {
+    if (isAdminRole(role)) {
+      if (forPending) return r.status === 'Pending' && r.employeeId !== myId;
+      return (
+        r.approvalAuthority === 'Admin' ||
+        (Boolean(user?.id) && r.decidedById === user?.id) ||
+        (Boolean(user?.name) && r.decidedByName === user?.name)
+      );
     }
+    if (r.approvalAuthority === 'Self') return false;
+    if (role === 'HR') return r.approvalAuthority === 'HR';
+    if (role === 'MANAGER') return isManagerAssigned(r);
+    return false;
+  };
+
+  const canDecideRequest = (r: LeaveRequest): boolean => {
+    if (r.status !== 'Pending') return false;
+    if (r.approvalAuthority === 'Self') return false;
+    if (r.employeeId === myId) return false;
+    if (isAdminRole(role)) return true;
+    if (r.approvalAuthority === 'HR') return role === 'HR';
+    if (r.approvalAuthority === 'Manager') return isManagerAssigned(r);
     return false;
   };
 
@@ -68,35 +86,32 @@ export function LeaveApprovalsPage() {
       .reduce((sum, r) => sum + r.days, 0);
   };
 
-  const pending = useMemo(
-    () =>
-      data.leaveRequests
-        .filter((r) => r.status === 'Pending' && inScope(r) && canDecideRequest(r))
-        .filter((r) => typeFilter === 'all' || r.type === typeFilter)
-        .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1)),
-    [data.leaveRequests, scopeIds, typeFilter, user?.portal, myId],
-  );
+  const allPending = data.leaveRequests
+    .filter((r) => canDecideRequest(r))
+    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
+  const allApproved = data.leaveRequests
+    .filter((r) => r.status === 'Approved' && isAssignedToMe(r))
+    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
+  const allRejected = data.leaveRequests
+    .filter((r) => r.status === 'Rejected' && isAssignedToMe(r))
+    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
 
-  const decided = useMemo(
-    () =>
-      data.leaveRequests
-        .filter((r) => r.status !== 'Pending' && inScope(r))
-        .filter((r) => typeFilter === 'all' || r.type === typeFilter)
-        .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1))
-        .slice(0, 40),
-    [data.leaveRequests, scopeIds, typeFilter],
-  );
+  const matchesType = (r: LeaveRequest) => typeFilter === 'all' || r.type === typeFilter;
+  const pending = allPending.filter(matchesType);
+  const approved = allApproved.filter(matchesType);
+  const rejected = allRejected.filter(matchesType);
 
-  const employeesOnLeaveToday = useMemo(
-    () =>
-      data.employees.filter((e) => {
-        if (scopeIds && !scopeIds.has(e.id)) return false;
-        return data.leaveRequests.some(
-          (r) => r.employeeId === e.id && r.status === 'Approved' && r.type !== 'Work From Home' && todayISO() >= r.from && todayISO() <= r.to,
-        );
-      }),
-    [data.employees, data.leaveRequests, scopeIds],
-  );
+  const employeesOnLeaveToday = data.employees.filter((e) => {
+    if (scopeIds && !scopeIds.has(e.id)) return false;
+    return data.leaveRequests.some(
+      (r) =>
+        r.employeeId === e.id &&
+        r.status === 'Approved' &&
+        r.type !== 'Work From Home' &&
+        todayISO() >= r.from &&
+        todayISO() <= r.to,
+    );
+  });
 
   const openDecision = (r: LeaveRequest, ok: boolean) => {
     setDeciding(r);
@@ -107,20 +122,33 @@ export function LeaveApprovalsPage() {
   const saveDecision = () => {
     if (!deciding) return;
     const status = approve ? 'Approved' : 'Rejected';
+    const decisionNote = note.trim();
     dispatch({
       type: 'update',
       collection: 'leaveRequests',
       id: deciding.id,
-      patch: { status, managerNote: note, decidedAt: new Date().toISOString() },
+      patch: {
+        status,
+        managerNote: decisionNote,
+        decisionNote,
+        decidedAt: new Date().toISOString(),
+        decidedById: user?.id ?? null,
+        decidedByName: user?.name ?? '',
+      },
     });
     const emp = data.employees.find((e) => e.id === deciding.employeeId);
-    audit(`Leave ${status.toLowerCase()}`, deciding.id);
+    audit(`Leave ${status.toLowerCase()}`, deciding.id, user?.name ?? 'Approver');
     notify(`${emp?.name ?? deciding.employeeId}'s ${deciding.type} (${deciding.id}) was ${status.toLowerCase()}`);
     toast(`${deciding.id} ${status.toLowerCase()} for ${emp?.name ?? 'employee'}.`, approve ? 'success' : 'info');
     setDeciding(null);
   };
 
-  const rowsShown = tab === 'pending' ? pending : decided;
+  const rowsShown = tab === 'Pending' ? pending : tab === 'Approved' ? approved : rejected;
+  const subtitle = isAdminRole(role)
+    ? 'All pending requests — Admin / Super Admin can override any pending request'
+    : role === 'MANAGER'
+      ? 'Requests from your reporting line assigned to you'
+      : 'Requests sent to the HR approval queue';
 
   return (
     <div className="grid">
@@ -128,25 +156,23 @@ export function LeaveApprovalsPage() {
         <div className="card-head">
           <div>
             <h2>Leave Approvals</h2>
-            <div className="sub">
-              {user?.portal === 'manager' ? 'Requests from your reporting line' : 'All pending employee requests'}
-            </div>
+            <div className="sub">{subtitle}</div>
           </div>
           <div className="tools">
-            <span className="chip">{pending.length} awaiting decision</span>
+            <span className="chip">{allPending.length} awaiting decision</span>
             <span className="chip">{employeesOnLeaveToday.length} on leave today</span>
           </div>
         </div>
 
         <StatRow
           items={[
-            { k: 'Pending', v: pending.length, s: 'in your scope' },
-            { k: 'Approved', v: data.leaveRequests.filter((r) => r.status === 'Approved' && inScope(r)).length },
-            { k: 'Rejected', v: data.leaveRequests.filter((r) => r.status === 'Rejected' && inScope(r)).length },
+            { k: 'Pending', v: allPending.length, s: 'assigned to you' },
+            { k: 'Approved', v: allApproved.length, s: 'assigned history' },
+            { k: 'Rejected', v: allRejected.length, s: 'assigned history' },
             { k: 'On leave today', v: employeesOnLeaveToday.length },
             {
               k: 'Avg request',
-              v: `${pending.length ? Math.round((pending.reduce((s, r) => s + r.days, 0) / pending.length) * 10) / 10 : 0} d`,
+              v: `${allPending.length ? Math.round((allPending.reduce((s, r) => s + r.days, 0) / allPending.length) * 10) / 10 : 0} d`,
               s: 'pending days',
             },
           ]}
@@ -154,11 +180,12 @@ export function LeaveApprovalsPage() {
 
         <Tabs
           tabs={[
-            { key: 'pending', label: `Pending (${pending.length})` },
-            { key: 'decided', label: `Decided (${decided.length})` },
+            { key: 'Pending', label: `Pending (${pending.length})` },
+            { key: 'Approved', label: `Approved (${approved.length})` },
+            { key: 'Rejected', label: `Rejected (${rejected.length})` },
           ]}
           active={tab}
-          onChange={(k) => setTab(k as 'pending' | 'decided')}
+          onChange={(k) => setTab(k as ApprovalTab)}
         />
 
         <div className="toolbar" style={{ marginTop: 14 }}>
@@ -171,14 +198,26 @@ export function LeaveApprovalsPage() {
             ))}
           </select>
           <span className="spacer" />
-          <span className="chip">{tab === 'pending' ? 'Oldest first once decided' : 'Showing latest 40'}</span>
+          <span className="chip">
+            {tab === 'Pending' ? 'Only requests assigned to you' : `Showing ${tab.toLowerCase()} requests`}
+          </span>
         </div>
 
         {rowsShown.length === 0 ? (
           <EmptyState
             icon="clipboardCheck"
-            title={tab === 'pending' ? 'No pending requests' : 'No decisions yet'}
-            sub={tab === 'pending' ? 'Everything in your scope has been decided. Nice.' : 'Approved and rejected requests will appear here.'}
+            title={
+              tab === 'Pending'
+                ? 'No pending requests'
+                : tab === 'Approved'
+                  ? 'No approved requests yet'
+                  : 'No rejected requests yet'
+            }
+            sub={
+              tab === 'Pending'
+                ? 'No pending leave requests are assigned to you right now.'
+                : 'Decisions assigned to you will appear in this tab.'
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -191,15 +230,17 @@ export function LeaveApprovalsPage() {
                   <th>Days</th>
                   <th>Reason</th>
                   <th>Applied</th>
-                  <th>Authority</th>
+                  <th>Sent to</th>
                   <th>Status</th>
+                  <th>Decision note / decided by</th>
                   <th aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
                 {rowsShown.map((r) => {
-                  const emp = data.employees.find((e) => e.id === r.employeeId);
-                  const canDecide = r.status === 'Pending' && canDecideRequest(r);
+                  const emp = employeeOf(r);
+                  const canDecide = canDecideRequest(r);
+                  const decisionNote = r.decisionNote || r.managerNote;
                   return (
                     <tr key={r.id}>
                       <td>
@@ -213,16 +254,31 @@ export function LeaveApprovalsPage() {
                       <td className="num">{r.days}</td>
                       <td style={{ whiteSpace: 'normal', maxWidth: 240 }}>{r.reason || '—'}</td>
                       <td className="num">{niceDate(r.appliedOn)}</td>
-                      <td>
-                        <span className="chip" style={{ 
-                          background: r.approvalAuthority === 'HR' ? 'var(--blue-tint)' : 'var(--teal-tint)',
-                          color: r.approvalAuthority === 'HR' ? 'var(--blue)' : 'var(--teal)'
-                        }}>
-                          {r.approvalAuthority}
+                      <td style={{ whiteSpace: 'normal', minWidth: 140 }}>
+                        <span className="chip" style={authorityBadgeStyle(r.approvalAuthority)}>
+                          {sentToLabel(r)}
                         </span>
+                        {r.selfApproved ? (
+                          <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                            Self-approved
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <Pill status={r.status} />
+                      </td>
+                      <td style={{ whiteSpace: 'normal', maxWidth: 260 }}>
+                        {r.status === 'Pending' ? (
+                          <span style={{ color: 'var(--text-2)', fontSize: 12 }}>Awaiting decision</span>
+                        ) : (
+                          <>
+                            <div>{decisionNote || 'No note provided'}</div>
+                            <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                              {r.decidedByName ? `Decided by ${r.decidedByName}` : 'Decided'}
+                              {r.decidedAt ? ` · ${stampText(r.decidedAt)}` : ''}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td>
                         {canDecide ? (
@@ -235,15 +291,7 @@ export function LeaveApprovalsPage() {
                             </button>
                           </div>
                         ) : (
-                          <span style={{ color: 'var(--text-2)', fontSize: 12 }}>
-                            {r.managerNote || '—'}
-                            {r.decidedAt ? (
-                              <>
-                                <br />
-                                {r.status === 'Cancelled' ? 'Cancelled' : 'Decided'} {stampText(r.decidedAt)}
-                              </>
-                            ) : null}
-                          </span>
+                          <span style={{ color: 'var(--text-2)', fontSize: 12 }}>—</span>
                         )}
                       </td>
                     </tr>
@@ -288,13 +336,10 @@ export function LeaveApprovalsPage() {
             <dd>{deciding.reason || '—'}</dd>
             <dt>Applied on</dt>
             <dd>{niceDate(deciding.appliedOn)}</dd>
-            <dt>Authority</dt>
+            <dt>Sent to</dt>
             <dd>
-              <span className="chip" style={{ 
-                background: deciding.approvalAuthority === 'HR' ? 'var(--blue-tint)' : 'var(--teal-tint)',
-                color: deciding.approvalAuthority === 'HR' ? 'var(--blue)' : 'var(--teal)'
-              }}>
-                {deciding.approvalAuthority}
+              <span className="chip" style={authorityBadgeStyle(deciding.approvalAuthority)}>
+                {sentToLabel(deciding)}
               </span>
             </dd>
             <dt>On approved leave</dt>
@@ -308,7 +353,7 @@ export function LeaveApprovalsPage() {
                 : 'Check overlap with existing approved leave before deciding.'}
           </div>
           <div className="field">
-            <label htmlFor="lv-note">{approve ? 'Note (optional)' : 'Reason for rejection'}</label>
+            <label htmlFor="lv-note">Note (optional)</label>
             <textarea
               id="lv-note"
               value={note}

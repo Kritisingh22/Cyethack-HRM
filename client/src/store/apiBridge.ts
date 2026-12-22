@@ -830,7 +830,7 @@ async function runAdd(collection: CollectionKey, item: Raw): Promise<void> {
         days: Number(item.days || 1),
         halfDay: !!item.halfDay,
         reason: item.reason || undefined,
-        approvalAuthority: item.approvalAuthority || 'Manager',
+        approvalAuthority: item.approvalAuthority || undefined,
       });
       return;
     }
@@ -985,7 +985,8 @@ async function runUpdate(collection: CollectionKey, id: string, patch: Raw): Pro
     case 'leaveRequests': {
       await apiSend('PUT', `/api/leaves/${id}`, {
         status: patch.status,
-        managerNote: patch.managerNote,
+        decisionNote:
+          patch.decisionNote !== undefined ? patch.decisionNote : patch.managerNote,
       });
       return;
     }

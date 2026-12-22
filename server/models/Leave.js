@@ -12,9 +12,13 @@ const leaveSchema = new mongoose.Schema(
     halfDay: { type: Boolean, default: false },
     reason: { type: String, trim: true },
     status: { type: String, enum: ['Pending', 'Approved', 'Rejected', 'Cancelled'], default: 'Pending', index: true },
-    approvalAuthority: { type: String, enum: ['Manager', 'HR'], default: 'Manager', index: true },
+    approvalAuthority: { type: String, enum: ['Manager', 'HR', 'Admin', 'Self'], default: 'Manager', index: true },
+    assignedApprover: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
     managerNote: { type: String, trim: true },
+    decisionNote: { type: String, trim: true },
     decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    decidedAt: { type: Date },
+    selfApproved: { type: Boolean, default: false, index: true },
     appliedOn: { type: Date, default: Date.now }
   },
   { timestamps: true },
@@ -22,5 +26,6 @@ const leaveSchema = new mongoose.Schema(
 
 leaveSchema.index({ employee: 1, status: 1 });
 leaveSchema.index({ from: 1, to: 1 });
+leaveSchema.index({ assignedApprover: 1, status: 1 });
 
 module.exports = mongoose.model('Leave', leaveSchema);

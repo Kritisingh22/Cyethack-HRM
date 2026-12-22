@@ -1308,6 +1308,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-09-28',
     status: 'Approved',
     managerNote: '',
+    approvalAuthority: 'Manager',
     decidedAt: '2026-09-29T15:40:00',
   },
   {
@@ -1322,6 +1323,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-09-10',
     status: 'Rejected',
     managerNote: 'Release week — please reschedule',
+    approvalAuthority: 'Manager',
     decidedAt: '2026-09-11T10:15:00',
   },
   {
@@ -1336,6 +1338,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-09-20',
     status: 'Approved',
     managerNote: '',
+    approvalAuthority: 'Manager',
     decidedAt: '2026-09-20T09:05:00',
   },
   {
@@ -1350,6 +1353,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-09-25',
     status: 'Approved',
     managerNote: 'Handover completed to Arjun.',
+    approvalAuthority: 'Manager',
     decidedAt: '2026-09-26T17:20:00',
   },
   {
@@ -1364,6 +1368,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-10-12',
     status: 'Approved',
     managerNote: '',
+    approvalAuthority: 'Manager',
     decidedAt: '2026-10-12T18:05:00',
   },
   {
@@ -1378,6 +1383,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-10-13',
     status: 'Pending',
     managerNote: '',
+    approvalAuthority: 'Manager',
   },
   {
     id: 'LR-1025',
@@ -1391,6 +1397,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-10-14',
     status: 'Pending',
     managerNote: '',
+    approvalAuthority: 'Manager',
   },
   {
     id: 'LR-1026',
@@ -1404,6 +1411,7 @@ export const LEAVE_REQUESTS: LeaveRequest[] = [
     appliedOn: '2026-10-15',
     status: 'Pending',
     managerNote: '',
+    approvalAuthority: 'Manager',
   },
 ];
 

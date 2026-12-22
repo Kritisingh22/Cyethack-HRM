@@ -13,6 +13,7 @@ import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { teamIds } from '@/lib/lookups';
 import { LEAVE_STATUS_COLORS } from '@/lib/attendance';
+import { authorityBadgeStyle, isAdminRole, sentToLabel } from '@/lib/leaveApproval';
 import { dateRange, niceDate, stampText } from '@/lib/date';
 import type { LeaveRequest } from '@/types';
 
@@ -41,16 +42,21 @@ export function LeaveRequestModal({
   const employee = data.employees.find((e) => e.id === request.employeeId);
 
   /* Decision rights mirror the backend policy: HR decides HR-authorized requests,
-     a manager only their own reporting line for manager-authorized requests,
-     and nobody their own request. The queue itself re-checks the transition on save. */
+     the employee's reporting manager decides Manager-authorized requests, and
+     Admin/Super Admin can decide any pending request. Nobody decides their own. */
   const inManagerScope = Boolean(
-    user?.portal === 'manager' && myId && teamIds(data.employees, myId).has(request.employeeId),
+    myId && request.employeeId !== myId && teamIds(data.employees, myId).has(request.employeeId),
   );
+  const assignedToMe =
+    request.approvalAuthority === 'Manager' &&
+    (request.assignedApproverId ? request.assignedApproverId === user?.id : inManagerScope);
   const canDecide =
     !isOwner &&
     request.status === 'Pending' &&
-    ((request.approvalAuthority === 'HR' && user?.portal === 'hr') ||
-      (request.approvalAuthority === 'Manager' && inManagerScope));
+    request.approvalAuthority !== 'Self' &&
+    (isAdminRole(user?.role) ||
+      (request.approvalAuthority === 'HR' && user?.role === 'HR') ||
+      assignedToMe);
 
   return (
     <Modal
@@ -114,26 +120,39 @@ export function LeaveRequestModal({
             <dd>{request.emergencyContact}</dd>
           </>
         ) : null}
-        <dt>Approval authority</dt>
+        <dt>Sent to</dt>
         <dd>
-          <span className="chip" style={{ 
-            background: request.approvalAuthority === 'HR' ? 'var(--blue-tint)' : 'var(--teal-tint)',
-            color: request.approvalAuthority === 'HR' ? 'var(--blue)' : 'var(--teal)'
-          }}>
-            {request.approvalAuthority}
+          <span className="chip" style={authorityBadgeStyle(request.approvalAuthority)}>
+            {sentToLabel(request)}
           </span>
+          {request.assignedApproverName ? (
+            <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
+              {request.approvalAuthority} authority
+            </span>
+          ) : null}
         </dd>
         <dt>Status</dt>
         <dd>
           <Pill status={request.status} />
+          {request.selfApproved ? (
+            <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
+              Self-approved
+            </span>
+          ) : null}
+        </dd>
+        <dt>Decided by</dt>
+        <dd>
+          {request.status === 'Pending'
+            ? 'Awaiting decision'
+            : request.decidedByName || (request.selfApproved ? 'Self' : 'Approver')}
           {request.decidedAt ? (
             <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
               {request.status === 'Cancelled' ? 'Cancelled' : 'Decided'} {stampText(request.decidedAt)}
             </span>
           ) : null}
         </dd>
-        <dt>Manager note</dt>
-        <dd>{request.managerNote || '—'}</dd>
+        <dt>Decision note</dt>
+        <dd>{request.decisionNote || request.managerNote || '—'}</dd>
       </div>
       {canDecide ? (
         <div className="info-note">

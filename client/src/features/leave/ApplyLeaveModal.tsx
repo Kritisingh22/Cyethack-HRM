@@ -16,6 +16,12 @@ import { isApiSession } from '@/api/client';
 import { API_LEAVE_TYPES } from '@/api/realMap';
 import { LEAVE_TYPES, countWorkingDays, requestOn } from '@/lib/attendance';
 import { todayISO } from '@/lib/date';
+import {
+  approverOptionsForRole,
+  defaultAuthorityForRole,
+  isAdminRole,
+  type LeaveApprovalAuthority,
+} from '@/lib/leaveApproval';
 
 interface ApplyLeaveModalProps {
   presetDate?: string;
@@ -31,6 +37,9 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
   const me = data.employees.find((e) => e.id === myId);
   const today = todayISO();
   const initial = presetDate && presetDate >= today ? presetDate : today;
+  const role = user?.role;
+  const selfOnly = isAdminRole(role);
+  const approverOptions = useMemo(() => approverOptionsForRole(role), [role]);
 
   const [type, setType] = useState('');
   const [from, setFrom] = useState(initial);
@@ -38,9 +47,13 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
   const [halfDay, setHalfDay] = useState(false);
   const [reason, setReason] = useState('');
   const [contact, setContact] = useState('');
-  const [approvalAuthority, setApprovalAuthority] = useState('Manager');
+  const [approvalAuthority, setApprovalAuthority] = useState<LeaveApprovalAuthority>(() =>
+    defaultAuthorityForRole(role),
+  );
   const [errors, setErrors] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
+
+  const selectedApprover = approverOptions.find((o) => o.value === approvalAuthority);
 
   const workDays = useMemo(
     () => (from && to && from <= to ? countWorkingDays(from, to, data.holidays) : 0),
@@ -80,6 +93,10 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
       problems.push('Reason cannot be empty.');
       bad.reason = true;
     }
+    if (!selfOnly && approverOptions.length && !selectedApprover) {
+      problems.push('Select who should approve this leave request.');
+      bad.approvalAuthority = true;
+    }
     if (from && to && from <= to) {
       if (workDays === 0) problems.push('The selected dates fall only on weekends or holidays.');
       const overlap = data.leaveRequests.find(
@@ -101,6 +118,11 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
     if (problems.length) return;
 
     const id = nextId('LR', 4);
+    const authority: LeaveApprovalAuthority = selfOnly ? 'Self' : approvalAuthority;
+    const selfApproved = authority === 'Self';
+    const managerEmployee = me?.manager
+      ? data.employees.find((e) => e.id === me.manager)
+      : undefined;
     dispatch({
       type: 'add',
       collection: 'leaveRequests',
@@ -116,14 +138,40 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
         reason: reason.trim(),
         emergencyContact: contact.trim(),
         appliedOn: today,
-        status: 'Pending' as const,
-        managerNote: '',
-        approvalAuthority,
+        status: selfApproved ? 'Approved' : 'Pending',
+        managerNote: selfApproved ? 'Self-approved' : '',
+        decisionNote: selfApproved ? 'Self-approved' : '',
+        approvalAuthority: authority,
+        selfApproved,
+        ...(selfApproved
+          ? {
+              decidedAt: new Date().toISOString(),
+              decidedById: user?.id ?? null,
+              decidedByName: user?.name ?? 'Self',
+            }
+          : {}),
+        ...(authority === 'Manager'
+          ? {
+              assignedApproverName: managerEmployee?.name ?? '',
+              assignedApproverRole: 'Manager',
+            }
+          : {}),
       },
     });
     audit('Leave requested', id, me?.name ?? 'Employee');
-    notify(`${me?.name ?? 'An employee'} applied for ${type} (${from}${to !== from ? ` – ${to}` : ''})`);
-    toast(`Leave request ${id} submitted — pending approval`, 'success');
+    if (selfApproved) {
+      audit('Leave self-approved', id, me?.name ?? 'Employee');
+    } else {
+      notify(
+        `${me?.name ?? 'An employee'} applied for ${type} (${from}${to !== from ? ` – ${to}` : ''}) — sent to ${authority}`,
+      );
+    }
+    toast(
+      selfApproved
+        ? `Leave request ${id} saved as Approved (self-approved)`
+        : `Leave request ${id} submitted — pending approval`,
+      'success',
+    );
     onClose();
   };
 
@@ -223,19 +271,35 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
           : 'Pick a date range to see the working-day count.'}
       </div>
 
-      <div className={`field${invalid.approvalAuthority ? ' invalid' : ''}`}>
-        <label htmlFor="alApprovalAuthority">Approval authority</label>
-        <select
-          id="alApprovalAuthority"
-          value={approvalAuthority}
-          onChange={(e) => setApprovalAuthority(e.target.value)}
-        >
-          <option value="Manager">Manager</option>
-          <option value="HR">HR</option>
-        </select>
-        <div className="err">Select approval authority.</div>
-      </div>
-
+      {selfOnly ? (
+        <div className="field">
+          <label>Approval</label>
+          <div className="info-note">
+            Admin / Super Admin leave is self-approved. Your request will be saved directly as
+            <b> Approved</b> with a self-approved note.
+          </div>
+        </div>
+      ) : (
+        <div className={`field${invalid.approvalAuthority ? ' invalid' : ''}`}>
+          <label htmlFor="alApprovalAuthority">Send for approval to</label>
+          <select
+            id="alApprovalAuthority"
+            value={approvalAuthority}
+            onChange={(e) => setApprovalAuthority(e.target.value as LeaveApprovalAuthority)}
+          >
+            {approverOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <div className="field-hint">
+            {selectedApprover?.hint ??
+              'Only the selected approver role/person receives this request.'}
+          </div>
+          <div className="err">Select who should approve this request.</div>
+        </div>
+      )}
 
       {errors.length ? (
         <div className="form-error show" role="alert" style={{ marginTop: 10 }}>

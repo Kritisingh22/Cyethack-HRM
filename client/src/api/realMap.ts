@@ -192,7 +192,28 @@ export function mapDesignation(d: Raw): Designation {
 
 /* ---------------- leave ---------------- */
 
+function mapLeavePerson(value: Raw | string | null | undefined): {
+  id: string | null;
+  name: string;
+  role: string;
+} {
+  if (!value) return { id: null, name: '', role: '' };
+  if (typeof value === 'string') return { id: value, name: '', role: '' };
+  return {
+    id: value._id || value.id ? String(value._id || value.id) : null,
+    name: value.fullName || value.name || '',
+    role: value.role || '',
+  };
+}
+
 export function mapLeave(l: Raw): LeaveRequest {
+  const status = l.status || 'Pending';
+  const approver = mapLeavePerson(l.assignedApprover);
+  const decider = mapLeavePerson(l.decidedBy);
+  const note = l.decisionNote || l.managerNote || '';
+  const authority = ['Manager', 'HR', 'Admin', 'Self'].includes(l.approvalAuthority)
+    ? l.approvalAuthority
+    : 'Manager';
   return {
     id: String(l._id),
     employeeId: l.employee?.employeeId || '',
@@ -203,10 +224,18 @@ export function mapLeave(l: Raw): LeaveRequest {
     halfDay: !!l.halfDay,
     reason: l.reason || '',
     appliedOn: dateOnly(l.appliedOn || l.createdAt),
-    status: l.status || 'Pending',
-    managerNote: l.managerNote || '',
-    approvalAuthority: l.approvalAuthority || 'Manager',
-    decidedAt: l.status && l.status !== 'Pending' ? l.updatedAt || l.decidedAt || null : null,
+    status,
+    managerNote: note,
+    approvalAuthority: authority,
+    assignedApproverId: approver.id,
+    assignedApproverName: approver.name,
+    assignedApproverRole: approver.role,
+    decidedById: decider.id,
+    decidedByName: decider.name,
+    decisionNote: note,
+    selfApproved: l.selfApproved === true || authority === 'Self',
+    decidedAt:
+      l.decidedAt || (status && status !== 'Pending' ? l.updatedAt || null : null),
   };
 }
 

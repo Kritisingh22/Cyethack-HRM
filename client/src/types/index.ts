@@ -660,6 +660,7 @@ export interface TransferTarget {
 
 /* ---------------- Attendance & leave ---------------- */
 export type LeaveStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+export type LeaveApprovalAuthority = 'Manager' | 'HR' | 'Admin' | 'Self';
 
 export interface LeaveRequest {
   id: string;
@@ -673,9 +674,19 @@ export interface LeaveRequest {
   emergencyContact?: string;
   appliedOn: string;
   status: LeaveStatus;
+  /** Legacy display note, mirrored with decisionNote by the server. */
   managerNote: string;
-  /** Who has authority to approve this request: 'Manager' or 'HR' */
-  approvalAuthority: 'Manager' | 'HR';
+  /** Who has authority to approve this request. */
+  approvalAuthority: LeaveApprovalAuthority;
+  /** Resolved individual approver (Manager / Self), when applicable. */
+  assignedApproverId?: string | null;
+  assignedApproverName?: string;
+  assignedApproverRole?: string;
+  /** Decision metadata. */
+  decidedById?: string | null;
+  decidedByName?: string;
+  decisionNote?: string;
+  selfApproved?: boolean;
   /** ISO date-time of the final decision (approve / reject / cancel), when decided */
   decidedAt?: string | null;
 }

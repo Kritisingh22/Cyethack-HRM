@@ -21,6 +21,7 @@ import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { teamIds } from '@/lib/lookups';
+import { authorityBadgeStyle, sentToLabel } from '@/lib/leaveApproval';
 import {
   ATTENDANCE_META,
   LEAVE_STATUS_COLORS,
@@ -322,7 +323,12 @@ export function LeavePage() {
       type: 'update',
       collection: 'leaveRequests',
       id: req.id,
-      patch: { status: 'Cancelled', decidedAt: new Date().toISOString() },
+      patch: {
+        status: 'Cancelled',
+        decidedAt: new Date().toISOString(),
+        decidedById: user?.id ?? null,
+        decidedByName: user?.name ?? '',
+      },
     });
     audit('Leave request cancelled', req.id, me?.name ?? 'Employee');
     notify(`${me?.name ?? 'An employee'} cancelled leave ${req.id}`);
@@ -783,9 +789,9 @@ export function LeavePage() {
                 <th>Dates</th>
                 <th>Days</th>
                 <th>Applied on</th>
-                <th>Authority</th>
+                <th>Sent to</th>
                 <th>Status</th>
-                <th>Reason / note</th>
+                <th>Reason / decision note</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -807,23 +813,31 @@ export function LeavePage() {
                     <td className="num">{dateRange(r.from, r.to)}</td>
                     <td className="num">{r.days}</td>
                     <td className="num">{niceDate(r.appliedOn)}</td>
-                    <td>
-                      <span className="chip" style={{ 
-                        background: r.approvalAuthority === 'HR' ? 'var(--blue-tint)' : 'var(--teal-tint)',
-                        color: r.approvalAuthority === 'HR' ? 'var(--blue)' : 'var(--teal)'
-                      }}>
-                        {r.approvalAuthority}
+                    <td style={{ whiteSpace: 'normal', minWidth: 150 }}>
+                      <span className="chip" style={authorityBadgeStyle(r.approvalAuthority)}>
+                        {sentToLabel(r)}
                       </span>
+                      {r.selfApproved ? (
+                        <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                          Self-approved
+                        </div>
+                      ) : null}
                     </td>
                     <td>
                       <Pill status={r.status} />
                     </td>
-                    <td style={{ whiteSpace: 'normal', maxWidth: 260 }}>
+                    <td style={{ whiteSpace: 'normal', maxWidth: 280 }}>
                       {r.reason}
-                      {r.managerNote ? <span style={{ color: 'var(--text-2)' }}> — {r.managerNote}</span> : null}
-                      {r.decidedAt ? (
+                      {r.decisionNote || r.managerNote ? (
+                        <div style={{ color: 'var(--text-2)', marginTop: 2 }}>
+                          Decision note: {r.decisionNote || r.managerNote}
+                        </div>
+                      ) : null}
+                      {r.status !== 'Pending' && (r.decidedAt || r.decidedByName) ? (
                         <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
-                          {r.status === 'Cancelled' ? 'Cancelled' : 'Decided'} {stampText(r.decidedAt)}
+                          {r.status === 'Cancelled' ? 'Cancelled' : 'Decided'}
+                          {r.decidedByName ? ` by ${r.decidedByName}` : ''}
+                          {r.decidedAt ? ` · ${stampText(r.decidedAt)}` : ''}
                         </div>
                       ) : null}
                     </td>

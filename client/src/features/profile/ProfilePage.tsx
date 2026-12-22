@@ -421,7 +421,16 @@ export function ProfilePage() {
                 className="input"
                 accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.txt"
                 disabled={docBusy}
-                onChange={(e) => { setNewDoc(e.target.files?.[0] ?? null); e.target.value = ''; }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  if (file && file.size > 10 * 1024 * 1024) {
+                    toast('File is too large. Maximum size is 10 MB.', 'error');
+                    setNewDoc(null);
+                    if (docInputRef.current) docInputRef.current.value = '';
+                    return;
+                  }
+                  setNewDoc(file);
+                }}
               />
               <button
                 className="btn btn-primary"
@@ -431,6 +440,26 @@ export function ProfilePage() {
               >
                 {docBusy ? 'Uploading…' : 'Upload document'}
               </button>
+              {newDoc ? (
+                <div
+                  className="sub"
+                  style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10 }}
+                >
+                  <span>
+                    Selected: {newDoc.name} ({(newDoc.size / 1024).toFixed(1)} KB)
+                  </span>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    type="button"
+                    onClick={() => {
+                      setNewDoc(null);
+                      if (docInputRef.current) docInputRef.current.value = '';
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : null}
             </div> : <div className="sub">No employee record is linked to this account.</div>}
             {docBusy && serverDocs.length === 0 ? (
               <div className="sub">Loading documents…</div>
