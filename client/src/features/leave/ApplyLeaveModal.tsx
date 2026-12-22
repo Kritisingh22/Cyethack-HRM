@@ -14,6 +14,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { isApiSession } from '@/api/client';
 import { API_LEAVE_TYPES } from '@/api/realMap';
+import { officialApplyLeave } from '@/store/apiBridge';
 import { LEAVE_TYPES, countWorkingDays, requestOn } from '@/lib/attendance';
 import { todayISO } from '@/lib/date';
 import {
@@ -52,6 +53,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
   );
   const [errors, setErrors] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const selectedApprover = approverOptions.find((o) => o.value === approvalAuthority);
 
@@ -60,7 +62,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
     [from, to, data.holidays],
   );
 
-  const submit = () => {
+  const submit = async () => {
     const problems: string[] = [];
     const bad: Record<string, boolean> = {};
 
@@ -117,9 +119,37 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
     setErrors(problems);
     if (problems.length) return;
 
-    const id = nextId('LR', 4);
+
     const authority: LeaveApprovalAuthority = selfOnly ? 'Self' : approvalAuthority;
     const selfApproved = authority === 'Self';
+
+    if (isApiSession()) {
+      setSubmitting(true);
+      try {
+        await officialApplyLeave({
+          type,
+          from,
+          to,
+          halfDay,
+          reason: reason.trim(),
+          approvalAuthority: authority,
+        });
+        toast(
+          selfApproved
+            ? 'Leave request saved as approved.'
+            : `Leave request submitted to ${authority} for approval.`,
+          'success',
+        );
+        onClose();
+      } catch (error) {
+        toast(error instanceof Error ? error.message : 'Could not submit leave request. Please try again.', 'error');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const id = nextId('LR', 4);
     const managerEmployee = me?.manager
       ? data.employees.find((e) => e.id === me.manager)
       : undefined;
@@ -184,8 +214,8 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
           <button className="btn btn-ghost" onClick={onClose} type="button">
             Cancel
           </button>
-          <button className="btn btn-primary" onClick={submit} type="button">
-            Submit Leave Request
+          <button className="btn btn-primary" onClick={submit} type="button" disabled={submitting}>
+            {submitting ? "Submitting…" : "Submit Leave Request"}
           </button>
         </>
       }
