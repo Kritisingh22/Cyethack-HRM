@@ -128,11 +128,22 @@ async function fetchDesignationsPatch(): Promise<Partial<AppData>> {
 }
 
 async function fetchLeavesPatch(): Promise<Partial<AppData>> {
-  const [leavesBody, balanceBody] = await Promise.all([
+  const approvalsRequest =
+    user && can(user.role, 'leaves:approve')
+      ? apiGetOptional<{ leaves: Raw[] }>('/api/leaves/approvals?status=Pending')
+      : Promise.resolve(null);
+  const [leavesBody, balanceBody, approvalsBody] = await Promise.all([
     apiGet<{ leaves: Raw[] }>('/api/leaves'),
     apiGetOptional<{ balances: Raw[] }>('/api/leaves/balance'),
+    approvalsRequest,
   ]);
-  rawLeaves = leavesBody.leaves || [];
+  // The general list is role-scoped; merge the dedicated approval queue as
+  // well so approver screens never miss pending requests assigned to this user.
+  const merged = new Map<string, Raw>();
+  for (const leave of [...(leavesBody.leaves || []), ...(approvalsBody?.leaves || [])]) {
+    merged.set(String(leave._id), leave);
+  }
+  rawLeaves = Array.from(merged.values());
   const patch: Partial<AppData> = { leaveRequests: rawLeaves.map(M.mapLeave) };
   if (balanceBody) {
     const by = (type: string) => balanceBody.balances.find((b) => b.type === type);
@@ -454,6 +465,30 @@ export async function refetchKeys(keys: RefreshKey[]): Promise<void> {
   if (!current) return;
   const decorated = decorateDerived(patch, current);
   sinks?.dispatch({ type: 'set', patch: decorated });
+}
+
+/** Submit a leave request and refresh persisted server state before the UI
+ * reports success. Avoids the optimistic-only success shown by the demo reducer. */
+export async function officialApplyLeave(input: {
+  type: string;
+  from: string;
+  to: string;
+  halfDay: boolean;
+  reason: string;
+  approvalAuthority: string;
+}): Promise<void> {
+  await apiSend('POST', '/api/leaves', input);
+  await refetchKeys(['leaves']);
+}
+
+/** Decide a leave request on the server, then refresh the approver's queue. */
+export async function officialDecideLeave(
+  id: string,
+  status: 'Approved' | 'Rejected',
+  decisionNote: string,
+): Promise<void> {
+  await apiSend('PUT', `/api/leaves/${encodeURIComponent(id)}`, { status, decisionNote });
+  await refetchKeys(['leaves']);
 }
 
 /* ---------------- payroll console: official run actions ---------------- */
