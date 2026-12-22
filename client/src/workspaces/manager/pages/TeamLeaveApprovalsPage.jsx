@@ -28,14 +28,23 @@ export default function TeamLeaveApprovalsPage() {
   const [deciding, setDeciding] = useState(null);
   const [note, setNote] = useState('');
 
-  const load = useCallback(() => {
-    setRows(null);
+  const load = useCallback((showLoading = true) => {
+    if (showLoading) setRows(null);
     setError(null);
     api.get(`/api/leaves/approvals?status=${encodeURIComponent(tab)}`)
       .then((d) => setRows(d.leaves || []))
       .catch(setError);
   }, [tab]);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    const refresh = () => load(false);
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [load]);
 
   function openDecision(row, approve) {
     setDeciding({ row, approve });
