@@ -6,7 +6,9 @@
    request). Decisions carry an optional note and the table updates
    immediately from the refreshed leave records.
    ============================================================ */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { isApiSession } from '@/api/client';
+import { refetchKeys } from '@/store/apiBridge';
 import { Icon } from '@/components/ui/Icon';
 import { Modal } from '@/components/ui/Modal';
 import { EmpCell, EmptyState, Pill, StatRow, Tabs } from '@/components/ui/primitives';
@@ -32,6 +34,27 @@ export function LeaveApprovalsPage() {
   const [deciding, setDeciding] = useState<LeaveRequest | null>(null);
   const [approve, setApprove] = useState(true);
   const [note, setNote] = useState('');
+
+  // Approval queues are shared across accounts. Refresh from the API while
+  // this page is open so a request submitted by another employee appears
+  // without requiring the approver to sign out or reload the page.
+  useEffect(() => {
+    if (!isApiSession()) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') {
+        void refetchKeys(['leaves']);
+      }
+    };
+    void refetchKeys(['leaves']);
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const managerTeam = role === 'MANAGER' && myId ? teamIds(data.employees, myId) : null;
   const scopeIds = managerTeam;
