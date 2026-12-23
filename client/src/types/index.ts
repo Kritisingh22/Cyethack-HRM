@@ -665,6 +665,10 @@ export type LeaveApprovalAuthority = 'Manager' | 'HR' | 'Admin' | 'Self';
 export interface LeaveRequest {
   id: string;
   employeeId: string;
+  employeeName?: string;
+  employeeDepartment?: string;
+  employeeDesignation?: string;
+  employeeEmail?: string;
   type: string;
   from: string;
   to: string;
@@ -678,17 +682,37 @@ export interface LeaveRequest {
   managerNote: string;
   /** Who has authority to approve this request. */
   approvalAuthority: LeaveApprovalAuthority;
-  /** Resolved individual approver (Manager / Self), when applicable. */
+  applicantRole?: string;
+  /** The one individual selected to approve this request. */
   assignedApproverId?: string | null;
   assignedApproverName?: string;
   assignedApproverRole?: string;
+  assignedApproverEmail?: string;
+  /** Optional supporting document metadata (bytes are downloaded via API). */
+  attachment?: { name: string; mimeType?: string; size?: number } | null;
   /** Decision metadata. */
   decidedById?: string | null;
   decidedByName?: string;
+  decidedByRole?: string;
   decisionNote?: string;
   selfApproved?: boolean;
   /** ISO date-time of the final decision (approve / reject / cancel), when decided */
   decidedAt?: string | null;
+}
+
+/** One eligible individual approver returned by /api/leaves/approvers. */
+export interface LeaveApproverCandidate {
+  id: string;
+  name: string;
+  fullName: string;
+  email: string;
+  role: string;
+  roleLabel: string;
+  authority: LeaveApprovalAuthority;
+  employeeId?: string | null;
+  department?: string;
+  designation?: string;
+  isReportingManager?: boolean;
 }
 
 export type AttendanceStatus = 'present' | 'absent' | 'halfday' | 'half-day' | 'wfh' | 'leave' | 'outside-location';

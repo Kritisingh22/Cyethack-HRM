@@ -20,8 +20,11 @@ import { LeaveRequestModal } from '@/features/leave/LeaveRequestModal';
 import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
+import { officialUpdateLeave } from '@/store/apiBridge';
 import { teamIds } from '@/lib/lookups';
-import { authorityBadgeStyle, sentToLabel } from '@/lib/leaveApproval';
+import { authorityBadgeStyle, sentToLabel, titleRole } from '@/lib/leaveApproval';
 import {
   ATTENDANCE_META,
   LEAVE_STATUS_COLORS,
@@ -101,6 +104,7 @@ export function LeavePage() {
   const [openRequest, setOpenRequest] = useState<LeaveRequest | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [applyFor, setApplyFor] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const ctx = useMemo(
     () => ({ holidays: data.holidays, leaveRequests: data.leaveRequests, overrides: data.attendanceOverrides }),
@@ -319,20 +323,37 @@ export function LeavePage() {
   };
 
   const cancelRequest = (req: LeaveRequest) => {
-    dispatch({
-      type: 'update',
-      collection: 'leaveRequests',
-      id: req.id,
-      patch: {
-        status: 'Cancelled',
-        decidedAt: new Date().toISOString(),
-        decidedById: user?.id ?? null,
-        decidedByName: user?.name ?? '',
-      },
-    });
-    audit('Leave request cancelled', req.id, me?.name ?? 'Employee');
-    notify(`${me?.name ?? 'An employee'} cancelled leave ${req.id}`);
-    toast(`Leave request ${req.id} cancelled.`);
+    if (cancellingId) return;
+    const run = async () => {
+      setCancellingId(req.id);
+      try {
+        if (isApiSession()) {
+          await officialUpdateLeave(req.id, { status: 'Cancelled' });
+          toast(`Leave request ${req.id} cancelled.`, 'success');
+        } else {
+          dispatch({
+            type: 'update',
+            collection: 'leaveRequests',
+            id: req.id,
+            patch: {
+              status: 'Cancelled',
+              decidedAt: new Date().toISOString(),
+              decidedById: user?.id ?? null,
+              decidedByName: user?.name ?? '',
+              decidedByRole: user?.role ?? '',
+            },
+          });
+          audit('Leave request cancelled', req.id, me?.name ?? 'Employee');
+          notify(`${me?.name ?? 'An employee'} cancelled leave ${req.id}`);
+          toast(`Leave request ${req.id} cancelled.`);
+        }
+      } catch (err) {
+        toast(apiErrorMessage(err), 'error');
+      } finally {
+        setCancellingId(null);
+      }
+    };
+    void run();
   };
 
   /* "Show in my requests" — close the dialog, flash and scroll to the row. */
@@ -837,6 +858,7 @@ export function LeavePage() {
                         <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
                           {r.status === 'Cancelled' ? 'Cancelled' : 'Decided'}
                           {r.decidedByName ? ` by ${r.decidedByName}` : ''}
+                          {r.decidedByRole ? ` (${titleRole(r.decidedByRole)})` : ''}
                           {r.decidedAt ? ` · ${stampText(r.decidedAt)}` : ''}
                         </div>
                       ) : null}
@@ -847,8 +869,13 @@ export function LeavePage() {
                           View
                         </button>
                         {r.status === 'Pending' ? (
-                          <button className="btn btn-danger-outline btn-sm" onClick={() => cancelRequest(r)} type="button">
-                            Cancel
+                          <button
+                            className="btn btn-danger-outline btn-sm"
+                            onClick={() => cancelRequest(r)}
+                            type="button"
+                            disabled={cancellingId === r.id}
+                          >
+                            {cancellingId === r.id ? 'Cancelling…' : 'Cancel'}
                           </button>
                         ) : null}
                       </div>

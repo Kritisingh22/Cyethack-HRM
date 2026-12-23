@@ -15,10 +15,10 @@
    Demo sessions never touch this module — the reducer answers, and
    nothing below changes the existing demo behaviour.
    ============================================================ */
-import type { AppData, AttendanceRecord, Employee, Role } from '@/types';
+import type { AppData, AttendanceRecord, Employee, LeaveApproverCandidate, LeaveRequest, Role } from '@/types';
 import type { AppAction, CollectionKey } from '@/store/reducer';
 import { apiGet, apiGetOptional, apiSend, apiUpload, apiErrorMessage, ApiError } from '@/api/services/http';
-import { invalidateGetCache } from '@/api/client';
+import { apiRequest, invalidateGetCache } from '@/api/client';
 import * as M from '@/api/realMap';
 import { EXIT_ITEMS } from '@/data/seed';
 import { can } from '@/lib/permissions';
@@ -158,6 +158,90 @@ async function fetchLeavesPatch(): Promise<Partial<AppData>> {
     };
   }
   return patch;
+}
+
+/* ---------------- leave workflow: selected approver + real API actions ---------------- */
+
+export async function officialFetchLeaveApprovers(): Promise<LeaveApproverCandidate[]> {
+  const body = await apiGet<{ approvers: LeaveApproverCandidate[] }>('/api/leaves/approvers');
+  return body.approvers || [];
+}
+
+export async function officialFetchLeaveApprovals(
+  status: 'Pending' | 'Approved' | 'Rejected',
+): Promise<LeaveRequest[]> {
+  const body = await apiGet<{ leaves: Raw[] }>(
+    `/api/leaves/approvals?status=${encodeURIComponent(status)}`,
+  );
+  return (body.leaves || []).map(M.mapLeave);
+}
+
+export interface OfficialCreateLeaveInput {
+  type: string;
+  from: string;
+  to: string;
+  halfDay?: boolean;
+  reason: string;
+  emergencyContact?: string;
+  approverId: string;
+  approvalAuthority?: string;
+}
+
+export async function officialCreateLeave(
+  input: OfficialCreateLeaveInput,
+  attachment?: File | null,
+): Promise<{ leave: Raw; attachmentError?: string }> {
+  const body = await apiSend<{ leave: Raw }>('POST', '/api/leaves', {
+    type: M.leaveTypeToApi(input.type),
+    from: input.from,
+    to: input.to,
+    halfDay: !!input.halfDay,
+    reason: input.reason,
+    emergencyContact: input.emergencyContact || undefined,
+    selectedApproverId: input.approverId,
+    approvalAuthority: input.approvalAuthority || undefined,
+  });
+  let attachmentError: string | undefined;
+  const leaveId = body?.leave?._id;
+  if (attachment && leaveId) {
+    try {
+      const fd = new FormData();
+      fd.append('file', attachment);
+      await apiUpload('POST', `/api/leaves/${leaveId}/attachment`, fd);
+    } catch (err) {
+      attachmentError = apiErrorMessage(err);
+    }
+  }
+  await refetchKeys(['leaves']);
+  return { leave: body.leave, attachmentError };
+}
+
+export async function officialUpdateLeave(
+  id: string,
+  patch: { status: 'Approved' | 'Rejected' | 'Cancelled'; decisionNote?: string },
+): Promise<Raw> {
+  const body = await apiSend<{ leave: Raw }>('PUT', `/api/leaves/${id}`, {
+    status: patch.status,
+    ...(patch.decisionNote !== undefined ? { decisionNote: patch.decisionNote } : {}),
+  });
+  await refetchKeys(['leaves']);
+  return body.leave;
+}
+
+export async function officialDownloadLeaveAttachment(
+  leaveId: string,
+  filename?: string,
+): Promise<void> {
+  const res = await apiRequest(`/api/leaves/${leaveId}/attachment`, { cache: 'no-store' });
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename || `leave-${leaveId}-attachment`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function fetchAttendancePatch(): Promise<Partial<AppData>> {
@@ -865,6 +949,8 @@ async function runAdd(collection: CollectionKey, item: Raw): Promise<void> {
         days: Number(item.days || 1),
         halfDay: !!item.halfDay,
         reason: item.reason || undefined,
+        emergencyContact: item.emergencyContact || undefined,
+        selectedApproverId: item.assignedApproverId || item.selectedApproverId || undefined,
         approvalAuthority: item.approvalAuthority || undefined,
       });
       return;

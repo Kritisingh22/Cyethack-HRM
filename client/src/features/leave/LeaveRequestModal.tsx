@@ -4,16 +4,26 @@
 
    Renders the stored record only (no invented fields) and offers
    the actions the viewer is allowed to take: owners can cancel a
-   pending request and jump to its row in the history table;
-   managers and HR get a shortcut to the approval queue.
+   pending request and jump to its row in the history table; the
+   selected approver gets a shortcut to the approval queue.
    ============================================================ */
+import { useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { Pill } from '@/components/ui/primitives';
 import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
-import { teamIds } from '@/lib/lookups';
+import { useToast } from '@/context/ToastContext';
+import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
+import { officialDownloadLeaveAttachment } from '@/store/apiBridge';
 import { LEAVE_STATUS_COLORS } from '@/lib/attendance';
-import { authorityBadgeStyle, isAdminRole, sentToLabel } from '@/lib/leaveApproval';
+import {
+  authorityBadgeStyle,
+  authorityForRole,
+  canDecideLeave,
+  sentToLabel,
+  titleRole,
+} from '@/lib/leaveApproval';
 import { dateRange, niceDate, stampText } from '@/lib/date';
 import type { LeaveRequest } from '@/types';
 
@@ -22,7 +32,7 @@ interface LeaveRequestModalProps {
   onClose: () => void;
   /** scroll the owner's history table to this request */
   onShowInList?: (id: string) => void;
-  /** jump to the approval queue (managers / HR, pending only) */
+  /** jump to the approval queue (selected approver, pending only) */
   onOpenApprovals?: () => void;
   /** owner's cancel action for a pending request */
   onCancel?: (request: LeaveRequest) => void;
@@ -37,26 +47,33 @@ export function LeaveRequestModal({
 }: LeaveRequestModalProps) {
   const { data } = useApp();
   const { user } = useAuth();
+  const { toast } = useToast();
   const myId = user?.employeeId ?? '';
   const isOwner = Boolean(myId) && request.employeeId === myId;
   const employee = data.employees.find((e) => e.id === request.employeeId);
+  const [downloading, setDownloading] = useState(false);
 
-  /* Decision rights mirror the backend policy: HR decides HR-authorized requests,
-     the employee's reporting manager decides Manager-authorized requests, and
-     Admin/Super Admin can decide any pending request. Nobody decides their own. */
-  const inManagerScope = Boolean(
-    myId && request.employeeId !== myId && teamIds(data.employees, myId).has(request.employeeId),
+  const canDecide = canDecideLeave(
+    request,
+    { id: user?.id ?? '', employeeId: myId, role: user?.role },
+    data.employees,
   );
-  const assignedToMe =
-    request.approvalAuthority === 'Manager' &&
-    (request.assignedApproverId ? request.assignedApproverId === user?.id : inManagerScope);
-  const canDecide =
-    !isOwner &&
-    request.status === 'Pending' &&
-    request.approvalAuthority !== 'Self' &&
-    (isAdminRole(user?.role) ||
-      (request.approvalAuthority === 'HR' && user?.role === 'HR') ||
-      assignedToMe);
+
+  const downloadAttachment = async () => {
+    if (!request.attachment || downloading) return;
+    if (!isApiSession()) {
+      toast('Attachments are stored on the server and available in API sessions.', 'info');
+      return;
+    }
+    setDownloading(true);
+    try {
+      await officialDownloadLeaveAttachment(request.id, request.attachment.name);
+    } catch (err) {
+      toast(apiErrorMessage(err), 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   return (
     <Modal
@@ -95,8 +112,11 @@ export function LeaveRequestModal({
       <div className="detail-grid" style={{ marginBottom: 14 }}>
         <dt>Employee</dt>
         <dd>
-          {employee?.name ?? request.employeeId}
+          {employee?.name || request.employeeName || request.employeeId}
           {isOwner ? ' (you)' : ''} · <span className="num">{request.employeeId}</span>
+          {employee?.designation || request.employeeDesignation ? (
+            <> · {employee?.designation || request.employeeDesignation}</>
+          ) : null}
         </dd>
         <dt>Type</dt>
         <dd>
@@ -113,21 +133,43 @@ export function LeaveRequestModal({
         <dt>Applied on</dt>
         <dd>{niceDate(request.appliedOn)}</dd>
         <dt>Reason</dt>
-        <dd>{request.reason || '—'}</dd>
+        <dd style={{ whiteSpace: 'normal' }}>{request.reason || '—'}</dd>
         {request.emergencyContact ? (
           <>
             <dt>Emergency contact</dt>
             <dd>{request.emergencyContact}</dd>
           </>
         ) : null}
+        <dt>Attachment</dt>
+        <dd>
+          {request.attachment ? (
+            <button
+              className="btn btn-outline btn-sm"
+              onClick={() => void downloadAttachment()}
+              disabled={downloading}
+              type="button"
+            >
+              {downloading ? 'Downloading…' : `Download ${request.attachment.name}`}
+            </button>
+          ) : (
+            'None'
+          )}
+        </dd>
         <dt>Sent to</dt>
         <dd>
-          <span className="chip" style={authorityBadgeStyle(request.approvalAuthority)}>
+          <span
+            className="chip"
+            style={authorityBadgeStyle(
+              request.assignedApproverRole
+                ? authorityForRole(request.assignedApproverRole) || request.approvalAuthority
+                : request.approvalAuthority,
+            )}
+          >
             {sentToLabel(request)}
           </span>
-          {request.assignedApproverName ? (
+          {request.assignedApproverRole ? (
             <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
-              {request.approvalAuthority} authority
+              Selected individual approver · {titleRole(request.assignedApproverRole)}
             </span>
           ) : null}
         </dd>
@@ -136,7 +178,7 @@ export function LeaveRequestModal({
           <Pill status={request.status} />
           {request.selfApproved ? (
             <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
-              Self-approved
+              Self-approved (legacy)
             </span>
           ) : null}
         </dd>
@@ -145,6 +187,7 @@ export function LeaveRequestModal({
           {request.status === 'Pending'
             ? 'Awaiting decision'
             : request.decidedByName || (request.selfApproved ? 'Self' : 'Approver')}
+          {request.decidedByRole ? ` (${titleRole(request.decidedByRole)})` : ''}
           {request.decidedAt ? (
             <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 8 }}>
               {request.status === 'Cancelled' ? 'Cancelled' : 'Decided'} {stampText(request.decidedAt)}
@@ -156,7 +199,7 @@ export function LeaveRequestModal({
       </div>
       {canDecide ? (
         <div className="info-note">
-          Pending decision — approve or reject it from Leave Approvals; the calendar updates instantly.
+          You are the selected approver for this pending request. Approve or reject it from Leave Approvals.
         </div>
       ) : null}
     </Modal>

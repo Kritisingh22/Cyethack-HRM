@@ -196,13 +196,15 @@ function mapLeavePerson(value: Raw | string | null | undefined): {
   id: string | null;
   name: string;
   role: string;
+  email: string;
 } {
-  if (!value) return { id: null, name: '', role: '' };
-  if (typeof value === 'string') return { id: value, name: '', role: '' };
+  if (!value) return { id: null, name: '', role: '', email: '' };
+  if (typeof value === 'string') return { id: value, name: '', role: '', email: '' };
   return {
     id: value._id || value.id ? String(value._id || value.id) : null,
     name: value.fullName || value.name || '',
     role: value.role || '',
+    email: value.email || '',
   };
 }
 
@@ -210,28 +212,48 @@ export function mapLeave(l: Raw): LeaveRequest {
   const status = l.status || 'Pending';
   const approver = mapLeavePerson(l.assignedApprover);
   const decider = mapLeavePerson(l.decidedBy);
-  const note = l.decisionNote || l.managerNote || '';
+  const note = l.decisionNote ?? l.approvalRemarks ?? l.rejectionRemarks ?? l.managerNote ?? '';
   const authority = ['Manager', 'HR', 'Admin', 'Self'].includes(l.approvalAuthority)
     ? l.approvalAuthority
     : 'Manager';
+  const rawAttachment = l.attachment;
+  const attachmentName =
+    rawAttachment?.name || l.attachmentOriginalName || '';
+  const attachment = attachmentName
+    ? {
+        name: String(attachmentName),
+        mimeType: rawAttachment?.mimeType || l.attachmentMimeType || '',
+        size: Number(rawAttachment?.size ?? l.attachmentSize ?? 0),
+      }
+    : null;
+  const selectedApproverId = approver.id || (l.selectedApproverId ? String(l.selectedApproverId) : null);
   return {
     id: String(l._id),
     employeeId: l.employee?.employeeId || '',
+    employeeName: l.employee?.fullName || l.employeeName || '',
+    employeeDepartment: l.employee?.department || '',
+    employeeDesignation: l.employee?.designation || '',
+    employeeEmail: l.employee?.email || '',
     type: l.type || '',
     from: dateOnly(l.from),
     to: dateOnly(l.to),
     days: Number(l.days || 0),
     halfDay: !!l.halfDay,
     reason: l.reason || '',
+    emergencyContact: l.emergencyContact || undefined,
     appliedOn: dateOnly(l.appliedOn || l.createdAt),
     status,
     managerNote: note,
     approvalAuthority: authority,
-    assignedApproverId: approver.id,
+    applicantRole: l.applicantRole || undefined,
+    assignedApproverId: selectedApproverId,
     assignedApproverName: approver.name,
-    assignedApproverRole: approver.role,
+    assignedApproverRole: l.assignedApproverRole || approver.role || '',
+    assignedApproverEmail: approver.email || '',
+    attachment,
     decidedById: decider.id,
     decidedByName: decider.name,
+    decidedByRole: l.decidedByRole || decider.role || '',
     decisionNote: note,
     selfApproved: l.selfApproved === true || authority === 'Self',
     decidedAt:

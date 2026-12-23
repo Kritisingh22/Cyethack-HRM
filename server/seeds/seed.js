@@ -512,21 +512,27 @@ async function seedDatabase() {
   }
 
   // ---------- Sample leave (unique by employee + type + from + to) ----------
+  const sampleApprover = {
+    approvalAuthority: "Manager",
+    assignedApprover: managerUser._id,
+    assignedApproverRole: managerUser.role,
+    applicantRole: "EMPLOYEE",
+  };
   await upsertOne(Leave, "Leaves",
     { employee: eRohith._id, type: "Casual Leave", from: new Date("2026-10-20"), to: new Date("2026-10-21") },
-    { employee: eRohith._id, requestedBy: hrUser._id, type: "Casual Leave", from: new Date("2026-10-20"), to: new Date("2026-10-21"), days: 2, reason: "Personal", status: "Pending" },
+    { employee: eRohith._id, requestedBy: hrUser._id, type: "Casual Leave", from: new Date("2026-10-20"), to: new Date("2026-10-21"), days: 2, reason: "Personal", status: "Pending", ...sampleApprover },
   );
   await upsertOne(Leave, "Leaves",
     { employee: eRohith._id, type: "Sick Leave", from: new Date("2026-10-22"), to: new Date("2026-10-22") },
-    { employee: eRohith._id, requestedBy: employeeUser._id, type: "Sick Leave", from: new Date("2026-10-22"), to: new Date("2026-10-22"), days: 1, reason: "Fever", status: "Pending" },
+    { employee: eRohith._id, requestedBy: employeeUser._id, type: "Sick Leave", from: new Date("2026-10-22"), to: new Date("2026-10-22"), days: 1, reason: "Fever", status: "Pending", ...sampleApprover },
   );
   await upsertOne(Leave, "Leaves",
     { employee: eAthul._id, type: "Earned Leave", from: new Date("2026-09-28"), to: new Date("2026-09-30") },
-    { employee: eAthul._id, type: "Earned Leave", from: new Date("2026-09-28"), to: new Date("2026-09-30"), days: 3, reason: "Trip", status: "Approved" },
+    { employee: eAthul._id, type: "Earned Leave", from: new Date("2026-09-28"), to: new Date("2026-09-30"), days: 3, reason: "Trip", status: "Approved", ...sampleApprover },
   );
   await upsertOne(Leave, "Leaves",
     { employee: eAthul._id, type: "Casual Leave", from: new Date("2026-11-01"), to: new Date("2026-11-02") },
-    { employee: eAthul._id, requestedBy: employeeUser._id, type: "Casual Leave", from: new Date("2026-11-01"), to: new Date("2026-11-02"), days: 2, reason: "Personal", status: "Pending" },
+    { employee: eAthul._id, requestedBy: employeeUser._id, type: "Casual Leave", from: new Date("2026-11-01"), to: new Date("2026-11-02"), days: 2, reason: "Personal", status: "Pending", ...sampleApprover },
   );
 
   // ---------- Sample attendance (unique by employee + date) ----------

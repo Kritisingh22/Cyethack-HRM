@@ -1,75 +1,86 @@
-/* Shared client-side leave approval policy/display helpers. The server remains
- * the source of truth for every rule; these only drive the form/UI and labels. */
-import type { LeaveRequest, Role } from '@/types';
+/* Shared client-side leave approval display/authorization helpers. The server
+ * remains the source of truth; these drive labels and mirror the strict
+ * selected-approver policy so the UI never offers an unauthorized action. */
+import type { Employee, LeaveRequest, Role } from '@/types';
 
 export type LeaveApprovalAuthority = 'Manager' | 'HR' | 'Admin' | 'Self';
 
-export interface ApproverOption {
-  value: LeaveApprovalAuthority;
-  label: string;
-  hint: string;
+export interface LeaveUserLike {
+  id: string;
+  employeeId?: string | null;
+  role?: Role;
 }
 
 export function isAdminRole(role: Role | undefined | null): boolean {
   return role === 'ADMIN' || role === 'SUPER_ADMIN';
 }
 
-export function approverOptionsForRole(role: Role | undefined | null): ApproverOption[] {
+export function authorityForRole(role: Role | string | undefined | null): LeaveApprovalAuthority | null {
+  if (role === 'MANAGER') return 'Manager';
+  if (role === 'HR') return 'HR';
+  if (role === 'ADMIN' || role === 'SUPER_ADMIN') return 'Admin';
+  return null;
+}
+
+export function titleRole(role: string): string {
+  if (role === 'SUPER_ADMIN') return 'Super Admin';
+  if (role === 'ADMIN') return 'Admin';
+  if (role === 'HR') return 'HR';
+  if (role === 'MANAGER') return 'Manager';
+  if (role === 'EMPLOYEE') return 'Employee';
+  return role;
+}
+
+export function approverHintForRole(role: Role | undefined | null): string {
   switch (role) {
-    case 'SUPER_ADMIN':
-    case 'ADMIN':
-      return [];
-    case 'MANAGER':
-      return [
-        {
-          value: 'Self',
-          label: 'Self (auto-approved)',
-          hint: 'Your leave will be saved as Approved immediately with a self-approved note.',
-        },
-        {
-          value: 'HR',
-          label: 'HR',
-          hint: 'Sent only to the HR team for approval.',
-        },
-        {
-          value: 'Admin',
-          label: 'Admin',
-          hint: 'Sent only to the Admin team for approval.',
-        },
-      ];
     case 'HR':
-      return [
-        {
-          value: 'Manager',
-          label: 'Manager (my reporting manager)',
-          hint: 'Sent only to your reporting manager for approval.',
-        },
-        {
-          value: 'Admin',
-          label: 'Admin',
-          hint: 'Sent only to the Admin team for approval.',
-        },
-      ];
+      return 'Choose one authorized Manager or Admin user. Only that person will see and decide this request.';
+    case 'MANAGER':
+      return 'Choose one authorized HR or Admin user. You cannot approve your own leave.';
+    case 'ADMIN':
+      return 'Choose an authorized Super Admin. Admin leave cannot be self-approved.';
+    case 'SUPER_ADMIN':
+      return 'Choose an authorized Admin or another Super Admin. You cannot select yourself.';
     default:
-      return [
-        {
-          value: 'Manager',
-          label: 'Manager (my reporting manager)',
-          hint: 'Sent only to your reporting manager for approval.',
-        },
-        {
-          value: 'HR',
-          label: 'HR',
-          hint: 'Sent only to the HR team for approval.',
-        },
-      ];
+      return 'Choose one authorized Manager or HR user. Only the person you select will see and decide this request.';
   }
 }
 
-export function defaultAuthorityForRole(role: Role | undefined | null): LeaveApprovalAuthority {
-  if (isAdminRole(role)) return 'Self';
-  if (role === 'MANAGER') return 'HR';
-  return 'Manager';
+/** Legacy compatibility + strict individual selected-approver matching. */
+export function isAssignedApprover(
+  request: LeaveRequest,
+  user: LeaveUserLike | undefined | null,
+  employees: Employee[] = [],
+): boolean {
+  if (!request || !user) return false;
+  const myEmployeeId = user.employeeId ?? '';
+  if (request.employeeId && myEmployeeId && request.employeeId === myEmployeeId) return false;
+  if (request.approvalAuthority === 'Self' || request.selfApproved) return false;
+
+  if (request.assignedApproverId) {
+    return request.assignedApproverId === user.id;
+  }
+
+  // Only pre-migration rows have no assigned approver.
+  if (request.approvalAuthority === 'Manager' && user.role === 'MANAGER') {
+    const emp = employees.find((e) => e.id === request.employeeId);
+    return Boolean(myEmployeeId && emp?.manager === myEmployeeId);
+  }
+  if (request.approvalAuthority === 'HR' && user.role === 'HR') return true;
+  if (request.approvalAuthority === 'Admin' && isAdminRole(user.role)) return true;
+  return false;
+}
+
+export function canDecideLeave(
+  request: LeaveRequest,
+  user: LeaveUserLike | undefined | null,
+  employees: Employee[] = [],
+): boolean {
+  if (!request || !user) return false;
+  if (request.status !== 'Pending') return false;
+  if (request.approvalAuthority === 'Self' || request.selfApproved) return false;
+  if (request.employeeId && user.employeeId && request.employeeId === user.employeeId) return false;
+  return isAssignedApprover(request, user, employees);
 }
 
 export function sentToLabel(request: LeaveRequest): string {
@@ -85,19 +96,10 @@ export function sentToLabel(request: LeaveRequest): string {
     case 'Admin':
       return 'Admin team';
     case 'Self':
-      return 'Self (auto-approved)';
+      return 'Self-approved (legacy)';
     default:
       return request.approvalAuthority || '—';
   }
-}
-
-export function titleRole(role: string): string {
-  if (role === 'SUPER_ADMIN') return 'Super Admin';
-  if (role === 'ADMIN') return 'Admin';
-  if (role === 'HR') return 'HR';
-  if (role === 'MANAGER') return 'Manager';
-  if (role === 'EMPLOYEE') return 'Employee';
-  return role;
 }
 
 export function authorityBadgeStyle(authority: string): { background: string; color: string } {

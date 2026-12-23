@@ -1,6 +1,6 @@
-/* Team Leave Approvals — Manager decides requests assigned to their reporting line.
- * The server endpoint /api/leaves/approvals returns only requests assigned to
- * the caller's role/person, scoped by tab (Pending / Approved / Rejected). */
+/* Team Leave Approvals — Manager decides requests where they were individually
+ * selected as approver. The server endpoint /api/leaves/approvals returns only
+ * those assigned to the caller, scoped by tab (Pending / Approved / Rejected). */
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../../services/api';
 import { useToast, Modal, Field } from 'ui';
@@ -9,12 +9,21 @@ import { Card, StatusPill, Spinner, ErrorNote, EmptyState, personName } from 'ui
 const TABS = ['Pending', 'Approved', 'Rejected'];
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const errText = (e) => (e?.status === 403 ? 'That action was not permitted.' : e?.data?.details?.[0] || e?.message || 'Something went wrong.');
+const roleLabel = (role) => {
+  if (role === 'SUPER_ADMIN') return 'Super Admin';
+  if (role === 'ADMIN') return 'Admin';
+  if (role === 'HR') return 'HR';
+  if (role === 'MANAGER') return 'Manager';
+  return role || 'Approver';
+};
 const sentTo = (l) => {
-  if (l.assignedApprover?.fullName) return `${l.assignedApprover.fullName} (${l.approvalAuthority || 'Manager'})`;
+  if (l.assignedApprover?.fullName) {
+    return `${l.assignedApprover.fullName} (${roleLabel(l.assignedApproverRole || l.assignedApprover.role || l.approvalAuthority)})`;
+  }
   if (l.approvalAuthority === 'Manager') return 'Reporting manager';
   if (l.approvalAuthority === 'HR') return 'HR team';
   if (l.approvalAuthority === 'Admin') return 'Admin team';
-  if (l.approvalAuthority === 'Self') return 'Self (auto-approved)';
+  if (l.approvalAuthority === 'Self') return 'Self-approved (legacy)';
   return l.approvalAuthority || '—';
 };
 
@@ -38,6 +47,7 @@ export default function TeamLeaveApprovalsPage() {
   useEffect(load, [load]);
 
   function openDecision(row, approve) {
+    if (busyId) return;
     setDeciding({ row, approve });
     setNote('');
   }
@@ -63,10 +73,10 @@ export default function TeamLeaveApprovalsPage() {
     <div className="ws-page">
       <div className="ws-page-head">
         <h1>Team Leave Approvals</h1>
-        <span className="ws-scope">Only requests assigned to you as reporting manager</span>
+        <span className="ws-scope">Only requests where you are the individually selected approver</span>
       </div>
 
-      <Card title="Leave Requests" sub="Pending, approved and rejected decisions assigned to your reporting line">
+      <Card title="Leave Requests" sub="Pending, approved and rejected decisions assigned directly to you">
         <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
           {TABS.map((t) => (
             <button

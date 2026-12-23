@@ -18,6 +18,10 @@ import { Funnel } from '@/components/charts/Funnel';
 import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
+import { officialUpdateLeave } from '@/store/apiBridge';
+import { canDecideLeave } from '@/lib/leaveApproval';
 import { PAGE_PATH } from '@/data/nav';
 import {
   ATTENDANCE_META,
@@ -80,7 +84,10 @@ function DashboardBody() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const [range, setRange] = useState<RangeKey>('month');
+  const [decidingId, setDecidingId] = useState<string | null>(null);
   const myId = user?.employeeId ?? '';
+  const self = user?.role === 'EMPLOYEE';
+  const currentUser = { id: user?.id ?? '', employeeId: myId, role: user?.role };
 
   /* -------- scoping -------- */
   const onRoll = useMemo(
@@ -138,10 +145,24 @@ function DashboardBody() {
   /* -------- KPIs -------- */
   const pendingApprovals = useMemo(
     () =>
-      data.leaveRequests.filter(
-        (r) => r.status === 'Pending' && (self || scoped.length === 0 || scoped.some((e) => e.id === r.employeeId)),
+      data.leaveRequests.filter((r) =>
+        canDecideLeave(r, currentUser, data.employees),
       ),
-    [data.leaveRequests, scoped, self],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data.leaveRequests, data.employees, user?.id, myId, user?.role],
+  );
+  const leaveRows = useMemo(
+    () =>
+      data.leaveRequests
+        .filter((r) =>
+          self
+            ? r.employeeId === myId
+            : scoped.some((e) => e.id === r.employeeId) ||
+              Boolean(user?.id && (r.assignedApproverId === user.id || r.decidedById === user.id)),
+        )
+        .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1))
+        .slice(0, 6),
+    [data.leaveRequests, scoped, self, myId, user?.id],
   );
 
   const orgKpis = useMemo(() => {
@@ -189,26 +210,41 @@ function DashboardBody() {
   );
 
   /* -------- leave table -------- */
-  const leaveRows = useMemo(
-    () =>
-      data.leaveRequests
-        .filter((r) => (self ? r.employeeId === myId : scoped.some((e) => e.id === r.employeeId)))
-        .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1))
-        .slice(0, 6),
-    [data.leaveRequests, scoped, self, myId],
-  );
-
   const decide = (req: LeaveRequest, approve: boolean) => {
-    dispatch({
-      type: 'update',
-      collection: 'leaveRequests',
-      id: req.id,
-      patch: { status: approve ? 'Approved' : 'Rejected', decidedAt: new Date().toISOString() },
-    });
+    if (decidingId) return;
+    const status = approve ? 'Approved' : 'Rejected';
     const emp = data.employees.find((e) => e.id === req.employeeId);
-    audit(`Leave ${approve ? 'approved' : 'rejected'}`, req.id);
-    notify(`Leave ${req.id} for ${emp?.name ?? req.employeeId} was ${approve ? 'approved' : 'rejected'}`);
-    toast(`Leave ${approve ? 'approved' : 'rejected'} for ${emp?.name ?? 'employee'}.`, approve ? 'success' : 'info');
+    const displayName = emp?.name ?? req.employeeName ?? req.employeeId;
+    const run = async () => {
+      setDecidingId(req.id);
+      try {
+        if (isApiSession()) {
+          await officialUpdateLeave(req.id, { status });
+          toast(`Leave ${status.toLowerCase()} for ${displayName}.`, approve ? 'success' : 'info');
+        } else {
+          dispatch({
+            type: 'update',
+            collection: 'leaveRequests',
+            id: req.id,
+            patch: {
+              status,
+              decidedAt: new Date().toISOString(),
+              decidedById: user?.id ?? null,
+              decidedByName: user?.name ?? '',
+              decidedByRole: user?.role ?? '',
+            },
+          });
+          audit(`Leave ${approve ? 'approved' : 'rejected'}`, req.id);
+          notify(`Leave ${req.id} for ${displayName} was ${approve ? 'approved' : 'rejected'}`);
+          toast(`Leave ${approve ? 'approved' : 'rejected'} for ${emp?.name ?? 'employee'}.`, approve ? 'success' : 'info');
+        }
+      } catch (err) {
+        toast(apiErrorMessage(err), 'error');
+      } finally {
+        setDecidingId(null);
+      }
+    };
+    void run();
   };
 
   /* -------- payroll snapshot -------- */
@@ -426,12 +462,22 @@ function DashboardBody() {
                         <Pill status={r.status} />
                       </td>
                       <td>
-                        {r.status === 'Pending' && !self && canVisitPage('Leave Approvals') ? (
+                        {canDecideLeave(r, currentUser, data.employees) && canVisitPage('Leave Approvals') ? (
                           <div className="act-btns">
-                            <button className="btn btn-outline btn-sm" onClick={() => decide(r, true)} type="button">
-                              Approve
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={() => decide(r, true)}
+                              type="button"
+                              disabled={decidingId === r.id}
+                            >
+                              {decidingId === r.id ? 'Saving…' : 'Approve'}
                             </button>
-                            <button className="btn btn-danger-outline btn-sm" onClick={() => decide(r, false)} type="button">
+                            <button
+                              className="btn btn-danger-outline btn-sm"
+                              onClick={() => decide(r, false)}
+                              type="button"
+                              disabled={decidingId === r.id}
+                            >
                               Reject
                             </button>
                           </div>

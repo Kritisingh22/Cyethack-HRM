@@ -1,100 +1,122 @@
 /* ============================================================
-   Leave Approvals — the decision queue for managers, HR and Admins.
+   Leave Approvals — the decision queue for the selected approver.
 
-   Pending requests are filtered to those assigned to the current
-   user's role/person (Admin/Super Admin may override any pending
-   request). Decisions carry an optional note and the table updates
-   immediately from the refreshed leave records.
+   Only requests where the logged-in user is the chosen approver are
+   listed. Admin / Super Admin have no override for requests assigned
+   to somebody else. Decisions are persisted through the API and each
+   tab is refreshed from the database afterwards.
    ============================================================ */
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { Modal } from '@/components/ui/Modal';
 import { EmpCell, EmptyState, Pill, StatRow, Tabs } from '@/components/ui/primitives';
 import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
+import {
+  officialDownloadLeaveAttachment,
+  officialFetchLeaveApprovals,
+  officialUpdateLeave,
+} from '@/store/apiBridge';
 import { teamIds } from '@/lib/lookups';
 import { LEAVE_TYPES, requestOn } from '@/lib/attendance';
-import { authorityBadgeStyle, isAdminRole, sentToLabel } from '@/lib/leaveApproval';
+import {
+  authorityBadgeStyle,
+  canDecideLeave,
+  isAdminRole,
+  isAssignedApprover,
+  sentToLabel,
+  titleRole,
+} from '@/lib/leaveApproval';
 import { dateRange, niceDate, stampText, todayISO } from '@/lib/date';
 import type { LeaveRequest } from '@/types';
 
 type ApprovalTab = 'Pending' | 'Approved' | 'Rejected';
+type ApprovalQueues = Record<ApprovalTab, LeaveRequest[]>;
+
+const EMPTY_QUEUES: ApprovalQueues = { Pending: [], Approved: [], Rejected: [] };
 
 export function LeaveApprovalsPage() {
   const { data, dispatch, audit, notify } = useApp();
   const { user } = useAuth();
   const { toast } = useToast();
+  const apiSession = isApiSession();
   const myId = user?.employeeId ?? '';
   const role = user?.role;
+  const currentUser = { id: user?.id ?? '', employeeId: myId, role };
   const [tab, setTab] = useState<ApprovalTab>('Pending');
   const [typeFilter, setTypeFilter] = useState('all');
   const [deciding, setDeciding] = useState<LeaveRequest | null>(null);
   const [approve, setApprove] = useState(true);
   const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [decisionError, setDecisionError] = useState('');
+  const [apiQueues, setApiQueues] = useState<ApprovalQueues>(EMPTY_QUEUES);
+  const [loading, setLoading] = useState(apiSession);
+  const [loadError, setLoadError] = useState('');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const loadQueues = useCallback(async () => {
+    if (!apiSession) return;
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [pendingRows, approvedRows, rejectedRows] = await Promise.all([
+        officialFetchLeaveApprovals('Pending'),
+        officialFetchLeaveApprovals('Approved'),
+        officialFetchLeaveApprovals('Rejected'),
+      ]);
+      setApiQueues({
+        Pending: pendingRows,
+        Approved: approvedRows,
+        Rejected: rejectedRows,
+      });
+    } catch (err) {
+      setLoadError(apiErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [apiSession]);
+
+  useEffect(() => {
+    void loadQueues();
+  }, [loadQueues]);
 
   const managerTeam = role === 'MANAGER' && myId ? teamIds(data.employees, myId) : null;
   const scopeIds = managerTeam;
 
   const employeeOf = (r: LeaveRequest) => data.employees.find((e) => e.id === r.employeeId);
+  const employeeName = (r: LeaveRequest) => employeeOf(r)?.name || r.employeeName || r.employeeId;
+  const employeeDesignation = (r: LeaveRequest) => employeeOf(r)?.designation || r.employeeDesignation || '';
 
-  const isManagerAssigned = (r: LeaveRequest): boolean => {
-    if (r.approvalAuthority !== 'Manager') return false;
-    if (r.assignedApproverId) return r.assignedApproverId === user?.id;
-    const emp = employeeOf(r);
-    return Boolean(myId && emp?.manager === myId);
-  };
-
-  const isAssignedToMe = (r: LeaveRequest, forPending = false): boolean => {
-    if (isAdminRole(role)) {
-      if (forPending) return r.status === 'Pending' && r.employeeId !== myId;
-      return (
-        r.approvalAuthority === 'Admin' ||
-        (Boolean(user?.id) && r.decidedById === user?.id) ||
-        (Boolean(user?.name) && r.decidedByName === user?.name)
-      );
-    }
-    if (r.approvalAuthority === 'Self') return false;
-    if (role === 'HR') return r.approvalAuthority === 'HR';
-    if (role === 'MANAGER') return isManagerAssigned(r);
-    return false;
-  };
-
-  const canDecideRequest = (r: LeaveRequest): boolean => {
-    if (r.status !== 'Pending') return false;
-    if (r.approvalAuthority === 'Self') return false;
-    if (r.employeeId === myId) return false;
-    if (isAdminRole(role)) return true;
-    if (r.approvalAuthority === 'HR') return role === 'HR';
-    if (r.approvalAuthority === 'Manager') return isManagerAssigned(r);
-    return false;
-  };
-
-  /* Per-employee leave allowances are not stored yet, so the decision
-     modal shows what the records prove: approved (non-WFH) days in the
-     current calendar year. */
-  const approvedDaysThisYear = (employeeId: string) => {
-    const year = todayISO().slice(0, 4);
-    return data.leaveRequests
+  const demoQueues: ApprovalQueues = {
+    Pending: data.leaveRequests
+      .filter((r) => r.status === 'Pending' && canDecideLeave(r, currentUser, data.employees))
+      .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1)),
+    Approved: data.leaveRequests
       .filter(
         (r) =>
-          r.employeeId === employeeId &&
           r.status === 'Approved' &&
-          r.type !== 'Work From Home' &&
-          r.from.slice(0, 4) === year,
+          (isAssignedApprover(r, currentUser, data.employees) ||
+            (Boolean(user?.id) && r.decidedById === user?.id)),
       )
-      .reduce((sum, r) => sum + r.days, 0);
+      .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1)),
+    Rejected: data.leaveRequests
+      .filter(
+        (r) =>
+          r.status === 'Rejected' &&
+          (isAssignedApprover(r, currentUser, data.employees) ||
+            (Boolean(user?.id) && r.decidedById === user?.id)),
+      )
+      .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1)),
   };
 
-  const allPending = data.leaveRequests
-    .filter((r) => canDecideRequest(r))
-    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
-  const allApproved = data.leaveRequests
-    .filter((r) => r.status === 'Approved' && isAssignedToMe(r))
-    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
-  const allRejected = data.leaveRequests
-    .filter((r) => r.status === 'Rejected' && isAssignedToMe(r))
-    .sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
+  const queues = apiSession ? apiQueues : demoQueues;
+  const allPending = queues.Pending;
+  const allApproved = queues.Approved;
+  const allRejected = queues.Rejected;
 
   const matchesType = (r: LeaveRequest) => typeFilter === 'all' || r.type === typeFilter;
   const pending = allPending.filter(matchesType);
@@ -113,42 +135,242 @@ export function LeaveApprovalsPage() {
     );
   });
 
+  /* Approved (non-WFH) days in the current calendar year, derived from
+     leave records the approver can see. */
+  const approvedDaysThisYear = (r: LeaveRequest) => {
+    const year = todayISO().slice(0, 4);
+    return data.leaveRequests
+      .filter(
+        (item) =>
+          item.employeeId === r.employeeId &&
+          item.status === 'Approved' &&
+          item.type !== 'Work From Home' &&
+          item.from.slice(0, 4) === year,
+      )
+      .reduce((sum, item) => sum + item.days, 0);
+  };
+
   const openDecision = (r: LeaveRequest, ok: boolean) => {
+    if (saving) return;
     setDeciding(r);
     setApprove(ok);
     setNote('');
+    setDecisionError('');
   };
 
-  const saveDecision = () => {
-    if (!deciding) return;
+  const saveDecision = async () => {
+    if (!deciding || saving) return;
+    const target = deciding;
     const status = approve ? 'Approved' : 'Rejected';
     const decisionNote = note.trim();
-    dispatch({
-      type: 'update',
-      collection: 'leaveRequests',
-      id: deciding.id,
-      patch: {
-        status,
-        managerNote: decisionNote,
-        decisionNote,
-        decidedAt: new Date().toISOString(),
-        decidedById: user?.id ?? null,
-        decidedByName: user?.name ?? '',
-      },
-    });
-    const emp = data.employees.find((e) => e.id === deciding.employeeId);
-    audit(`Leave ${status.toLowerCase()}`, deciding.id, user?.name ?? 'Approver');
-    notify(`${emp?.name ?? deciding.employeeId}'s ${deciding.type} (${deciding.id}) was ${status.toLowerCase()}`);
-    toast(`${deciding.id} ${status.toLowerCase()} for ${emp?.name ?? 'employee'}.`, approve ? 'success' : 'info');
-    setDeciding(null);
+    setSaving(true);
+    setDecisionError('');
+    try {
+      if (apiSession) {
+        await officialUpdateLeave(target.id, { status, decisionNote });
+        await loadQueues();
+        toast(`${target.id} ${status.toLowerCase()} for ${employeeName(target)}.`, approve ? 'success' : 'info');
+      } else {
+        dispatch({
+          type: 'update',
+          collection: 'leaveRequests',
+          id: target.id,
+          patch: {
+            status,
+            managerNote: decisionNote,
+            decisionNote,
+            decidedAt: new Date().toISOString(),
+            decidedById: user?.id ?? null,
+            decidedByName: user?.name ?? '',
+            decidedByRole: role ?? '',
+          },
+        });
+        audit(`Leave ${status.toLowerCase()}`, target.id, user?.name ?? 'Approver');
+        notify(`${employeeName(target)}'s ${target.type} (${target.id}) was ${status.toLowerCase()}`);
+        toast(`${target.id} ${status.toLowerCase()} for ${employeeName(target)}.`, approve ? 'success' : 'info');
+      }
+      setDeciding(null);
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setDecisionError(message);
+      toast(message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const downloadAttachment = async (r: LeaveRequest) => {
+    if (!r.attachment || downloadingId) return;
+    if (!apiSession) {
+      toast('Attachments are stored on the server and available in API sessions.', 'info');
+      return;
+    }
+    setDownloadingId(r.id);
+    try {
+      await officialDownloadLeaveAttachment(r.id, r.attachment.name);
+    } catch (err) {
+      toast(apiErrorMessage(err), 'error');
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const rowsShown = tab === 'Pending' ? pending : tab === 'Approved' ? approved : rejected;
   const subtitle = isAdminRole(role)
-    ? 'All pending requests — Admin / Super Admin can override any pending request'
-    : role === 'MANAGER'
-      ? 'Requests from your reporting line assigned to you'
-      : 'Requests sent to the HR approval queue';
+    ? 'Requests specifically assigned to you — Admin / Super Admin cannot override other approvers'
+    : 'Requests where you were selected as the individual approver';
+
+  const renderBody = () => {
+    if (loading && rowsShown.length === 0) {
+      return (
+        <EmptyState
+          icon="clipboardCheck"
+          title="Loading assigned requests…"
+          sub="Fetching your approval queue from the database."
+        />
+      );
+    }
+    if (loadError && rowsShown.length === 0) {
+      return (
+        <div className="form-error show" role="alert" style={{ marginTop: 16 }}>
+          <div>{loadError}</div>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => void loadQueues()}
+            type="button"
+            style={{ marginTop: 8 }}
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    if (rowsShown.length === 0) {
+      return (
+        <EmptyState
+          icon="clipboardCheck"
+          title={
+            tab === 'Pending'
+              ? 'No pending requests'
+              : tab === 'Approved'
+                ? 'No approved requests yet'
+                : 'No rejected requests yet'
+          }
+          sub={
+            tab === 'Pending'
+              ? 'No pending leave requests are assigned to you right now.'
+              : 'Decisions assigned to you will appear in this tab.'
+          }
+        />
+      );
+    }
+    return (
+      <div className="table-scroll">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Employee</th>
+              <th>Type</th>
+              <th>Dates</th>
+              <th>Days</th>
+              <th>Reason / attachment</th>
+              <th>Applied</th>
+              <th>Sent to</th>
+              <th>Status</th>
+              <th>Decision note / decided by</th>
+              <th aria-label="Actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {rowsShown.map((r) => {
+              const canDecide = canDecideLeave(r, currentUser, data.employees);
+              const decisionNote = r.decisionNote || r.managerNote;
+              return (
+                <tr key={r.id}>
+                  <td>
+                    <EmpCell name={employeeName(r)} sub={employeeDesignation(r)} seed={r.employeeId} />
+                  </td>
+                  <td>
+                    {r.type}
+                    {r.halfDay ? <span className="chip" style={{ marginLeft: 8 }}>Half day</span> : null}
+                  </td>
+                  <td className="num">{dateRange(r.from, r.to)}</td>
+                  <td className="num">{r.days}</td>
+                  <td style={{ whiteSpace: 'normal', maxWidth: 240 }}>
+                    <div>{r.reason || '—'}</div>
+                    {r.attachment ? (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void downloadAttachment(r)}
+                        disabled={downloadingId === r.id}
+                        type="button"
+                        style={{ paddingLeft: 0 }}
+                      >
+                        {downloadingId === r.id ? 'Downloading…' : `Attachment: ${r.attachment.name}`}
+                      </button>
+                    ) : null}
+                  </td>
+                  <td className="num">{niceDate(r.appliedOn)}</td>
+                  <td style={{ whiteSpace: 'normal', minWidth: 140 }}>
+                    <span className="chip" style={authorityBadgeStyle(r.approvalAuthority)}>
+                      {sentToLabel(r)}
+                    </span>
+                    {r.selfApproved ? (
+                      <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                        Self-approved (legacy)
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>
+                    <Pill status={r.status} />
+                  </td>
+                  <td style={{ whiteSpace: 'normal', maxWidth: 260 }}>
+                    {r.status === 'Pending' ? (
+                      <span style={{ color: 'var(--text-2)', fontSize: 12 }}>Awaiting decision</span>
+                    ) : (
+                      <>
+                        <div>{decisionNote || 'No note provided'}</div>
+                        <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
+                          {r.decidedByName
+                            ? `Decided by ${r.decidedByName}${r.decidedByRole ? ` (${titleRole(r.decidedByRole)})` : ''}`
+                            : 'Decided'}
+                          {r.decidedAt ? ` · ${stampText(r.decidedAt)}` : ''}
+                        </div>
+                      </>
+                    )}
+                  </td>
+                  <td>
+                    {canDecide ? (
+                      <div className="act-btns">
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openDecision(r, true)}
+                          type="button"
+                          disabled={saving}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          className="btn btn-danger-outline btn-sm"
+                          onClick={() => openDecision(r, false)}
+                          type="button"
+                          disabled={saving}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ color: 'var(--text-2)', fontSize: 12 }}>—</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
 
   return (
     <div className="grid">
@@ -159,16 +381,23 @@ export function LeaveApprovalsPage() {
             <div className="sub">{subtitle}</div>
           </div>
           <div className="tools">
+            {loading && apiSession ? <span className="chip">Refreshing…</span> : null}
             <span className="chip">{allPending.length} awaiting decision</span>
             <span className="chip">{employeesOnLeaveToday.length} on leave today</span>
           </div>
         </div>
 
+        {loadError && rowsShown.length > 0 ? (
+          <div className="form-error show" role="alert" style={{ marginBottom: 12 }}>
+            {loadError}
+          </div>
+        ) : null}
+
         <StatRow
           items={[
             { k: 'Pending', v: allPending.length, s: 'assigned to you' },
-            { k: 'Approved', v: allApproved.length, s: 'assigned history' },
-            { k: 'Rejected', v: allRejected.length, s: 'assigned history' },
+            { k: 'Approved', v: allApproved.length, s: 'your decisions' },
+            { k: 'Rejected', v: allRejected.length, s: 'your decisions' },
             { k: 'On leave today', v: employeesOnLeaveToday.length },
             {
               k: 'Avg request',
@@ -203,137 +432,90 @@ export function LeaveApprovalsPage() {
           </span>
         </div>
 
-        {rowsShown.length === 0 ? (
-          <EmptyState
-            icon="clipboardCheck"
-            title={
-              tab === 'Pending'
-                ? 'No pending requests'
-                : tab === 'Approved'
-                  ? 'No approved requests yet'
-                  : 'No rejected requests yet'
-            }
-            sub={
-              tab === 'Pending'
-                ? 'No pending leave requests are assigned to you right now.'
-                : 'Decisions assigned to you will appear in this tab.'
-            }
-          />
-        ) : (
-          <div className="table-scroll">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Employee</th>
-                  <th>Type</th>
-                  <th>Dates</th>
-                  <th>Days</th>
-                  <th>Reason</th>
-                  <th>Applied</th>
-                  <th>Sent to</th>
-                  <th>Status</th>
-                  <th>Decision note / decided by</th>
-                  <th aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {rowsShown.map((r) => {
-                  const emp = employeeOf(r);
-                  const canDecide = canDecideRequest(r);
-                  const decisionNote = r.decisionNote || r.managerNote;
-                  return (
-                    <tr key={r.id}>
-                      <td>
-                        <EmpCell name={emp?.name ?? r.employeeId} sub={emp?.designation ?? ''} seed={r.employeeId} />
-                      </td>
-                      <td>
-                        {r.type}
-                        {r.halfDay ? <span className="chip" style={{ marginLeft: 8 }}>Half day</span> : null}
-                      </td>
-                      <td className="num">{dateRange(r.from, r.to)}</td>
-                      <td className="num">{r.days}</td>
-                      <td style={{ whiteSpace: 'normal', maxWidth: 240 }}>{r.reason || '—'}</td>
-                      <td className="num">{niceDate(r.appliedOn)}</td>
-                      <td style={{ whiteSpace: 'normal', minWidth: 140 }}>
-                        <span className="chip" style={authorityBadgeStyle(r.approvalAuthority)}>
-                          {sentToLabel(r)}
-                        </span>
-                        {r.selfApproved ? (
-                          <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
-                            Self-approved
-                          </div>
-                        ) : null}
-                      </td>
-                      <td>
-                        <Pill status={r.status} />
-                      </td>
-                      <td style={{ whiteSpace: 'normal', maxWidth: 260 }}>
-                        {r.status === 'Pending' ? (
-                          <span style={{ color: 'var(--text-2)', fontSize: 12 }}>Awaiting decision</span>
-                        ) : (
-                          <>
-                            <div>{decisionNote || 'No note provided'}</div>
-                            <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 2 }}>
-                              {r.decidedByName ? `Decided by ${r.decidedByName}` : 'Decided'}
-                              {r.decidedAt ? ` · ${stampText(r.decidedAt)}` : ''}
-                            </div>
-                          </>
-                        )}
-                      </td>
-                      <td>
-                        {canDecide ? (
-                          <div className="act-btns">
-                            <button className="btn btn-outline btn-sm" onClick={() => openDecision(r, true)} type="button">
-                              Approve
-                            </button>
-                            <button className="btn btn-danger-outline btn-sm" onClick={() => openDecision(r, false)} type="button">
-                              Reject
-                            </button>
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--text-2)', fontSize: 12 }}>—</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {renderBody()}
 
         <div className="card-foot">
-          Working-day counting skips weekends and holidays; approved leave feeds the attendance register immediately.
+          Only the individually selected approver can decide a request. Working-day counting skips weekends
+          and holidays; approved leave feeds the attendance register immediately.
         </div>
       </section>
 
       {deciding ? (
         <Modal
           title={approve ? `Approve ${deciding.id}` : `Reject ${deciding.id}`}
-          onClose={() => setDeciding(null)}
+          onClose={() => {
+            if (!saving) setDeciding(null);
+          }}
           footer={
             <>
-              <button className="btn btn-ghost" onClick={() => setDeciding(null)} type="button">
+              <button
+                className="btn btn-ghost"
+                onClick={() => setDeciding(null)}
+                type="button"
+                disabled={saving}
+              >
                 Cancel
               </button>
-              <button className={approve ? 'btn btn-primary' : 'btn btn-danger-outline'} onClick={saveDecision} type="button">
-                {approve ? 'Approve request' : 'Reject request'}
+              <button
+                className={approve ? 'btn btn-primary' : 'btn btn-danger-outline'}
+                onClick={() => void saveDecision()}
+                type="button"
+                disabled={saving}
+              >
+                {saving ? 'Saving…' : approve ? 'Approve request' : 'Reject request'}
               </button>
             </>
           }
         >
           <div className="detail-grid" style={{ marginBottom: 16 }}>
             <dt>Employee</dt>
-            <dd>{data.employees.find((e) => e.id === deciding.employeeId)?.name ?? deciding.employeeId}</dd>
+            <dd>
+              {employeeName(deciding)}
+              {deciding.employeeId ? ` · ${deciding.employeeId}` : ''}
+              {employeeDesignation(deciding) ? ` · ${employeeDesignation(deciding)}` : ''}
+            </dd>
+            {deciding.employeeEmail ? (
+              <>
+                <dt>Email</dt>
+                <dd>{deciding.employeeEmail}</dd>
+              </>
+            ) : null}
             <dt>Type</dt>
-            <dd>{deciding.type}</dd>
+            <dd>
+              {deciding.type}
+              {deciding.halfDay ? ' (Half day)' : ''}
+            </dd>
             <dt>Dates</dt>
             <dd>
               {niceDate(deciding.from)}
-              {deciding.to !== deciding.from ? ` – ${niceDate(deciding.to)}` : ''} · {deciding.days} day{deciding.days === 1 ? '' : 's'}
+              {deciding.to !== deciding.from ? ` – ${niceDate(deciding.to)}` : ''} · {deciding.days} day
+              {deciding.days === 1 ? '' : 's'}
             </dd>
             <dt>Reason</dt>
-            <dd>{deciding.reason || '—'}</dd>
+            <dd style={{ whiteSpace: 'normal' }}>{deciding.reason || '—'}</dd>
+            {deciding.emergencyContact ? (
+              <>
+                <dt>Emergency contact</dt>
+                <dd>{deciding.emergencyContact}</dd>
+              </>
+            ) : null}
+            <dt>Attachment</dt>
+            <dd>
+              {deciding.attachment ? (
+                <button
+                  className="btn btn-outline btn-sm"
+                  onClick={() => void downloadAttachment(deciding)}
+                  disabled={downloadingId === deciding.id}
+                  type="button"
+                >
+                  {downloadingId === deciding.id
+                    ? 'Downloading…'
+                    : `Download ${deciding.attachment.name}`}
+                </button>
+              ) : (
+                'None'
+              )}
+            </dd>
             <dt>Applied on</dt>
             <dd>{niceDate(deciding.appliedOn)}</dd>
             <dt>Sent to</dt>
@@ -343,7 +525,7 @@ export function LeaveApprovalsPage() {
               </span>
             </dd>
             <dt>On approved leave</dt>
-            <dd>{approvedDaysThisYear(deciding.employeeId)} day(s) this year, from records</dd>
+            <dd>{approvedDaysThisYear(deciding)} day(s) this year, from records</dd>
           </div>
           <div className="info-note" style={{ marginBottom: 14 }}>
             {deciding.type === 'Work From Home'
@@ -358,12 +540,18 @@ export function LeaveApprovalsPage() {
               id="lv-note"
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              disabled={saving}
               placeholder={approve ? 'e.g. Approved — handover to Karan' : 'e.g. Release week — please reschedule'}
             />
           </div>
           {!approve ? (
             <div className="info-note">
               <Icon name="alertTriangle" size={14} /> A rejection lets the employee re-apply for different dates.
+            </div>
+          ) : null}
+          {decisionError ? (
+            <div className="form-error show" role="alert" style={{ marginTop: 10 }}>
+              {decisionError}
             </div>
           ) : null}
         </Modal>

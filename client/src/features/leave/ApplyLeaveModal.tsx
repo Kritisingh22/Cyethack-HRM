@@ -1,32 +1,61 @@
 /* ============================================================
-   Apply for Leave — validated form.
+   Apply for Leave — validated form backed by the real API.
 
-   Rules (mirrored from the original preview):
+   Rules:
    • leave can be applied for today or future dates only
    • start ≤ end, and half day applies to a single date
    • the range must contain at least one working day
    • the range may not overlap a Pending / Approved request
+   • one individual authorized approver must be selected
+   • optional supporting attachment (uploaded after the request is saved)
    ============================================================ */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { useApp } from '@/store/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { isApiSession } from '@/api/client';
+import { apiErrorMessage } from '@/api/services/http';
 import { API_LEAVE_TYPES } from '@/api/realMap';
-import { officialApplyLeave } from '@/store/apiBridge';
+import { officialCreateLeave, officialFetchLeaveApprovers } from '@/store/apiBridge';
 import { LEAVE_TYPES, countWorkingDays, requestOn } from '@/lib/attendance';
 import { todayISO } from '@/lib/date';
 import {
-  approverOptionsForRole,
-  defaultAuthorityForRole,
-  isAdminRole,
-  type LeaveApprovalAuthority,
+  approverHintForRole,
+  authorityForRole,
+  titleRole,
 } from '@/lib/leaveApproval';
+import type { LeaveApproverCandidate, Role } from '@/types';
 
 interface ApplyLeaveModalProps {
   presetDate?: string;
   onClose: () => void;
+}
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_ATTACHMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.doc', '.docx'];
+const ALLOWED_ATTACHMENT_MIME = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+function allowedRolesFor(role: Role | undefined | null): string[] {
+  switch (role) {
+    case 'HR':
+      return ['MANAGER', 'ADMIN', 'SUPER_ADMIN'];
+    case 'MANAGER':
+      return ['HR', 'ADMIN', 'SUPER_ADMIN'];
+    case 'ADMIN':
+      return ['SUPER_ADMIN'];
+    case 'SUPER_ADMIN':
+      return ['ADMIN', 'SUPER_ADMIN'];
+    default:
+      return ['MANAGER', 'HR'];
+  }
 }
 
 export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
@@ -34,13 +63,12 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
   const { user } = useAuth();
   const { toast } = useToast();
 
+  const apiSession = isApiSession();
   const myId = user?.employeeId ?? '';
   const me = data.employees.find((e) => e.id === myId);
   const today = todayISO();
   const initial = presetDate && presetDate >= today ? presetDate : today;
   const role = user?.role;
-  const selfOnly = isAdminRole(role);
-  const approverOptions = useMemo(() => approverOptionsForRole(role), [role]);
 
   const [type, setType] = useState('');
   const [from, setFrom] = useState(initial);
@@ -48,21 +76,113 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
   const [halfDay, setHalfDay] = useState(false);
   const [reason, setReason] = useState('');
   const [contact, setContact] = useState('');
-  const [approvalAuthority, setApprovalAuthority] = useState<LeaveApprovalAuthority>(() =>
-    defaultAuthorityForRole(role),
-  );
+  const [approvers, setApprovers] = useState<LeaveApproverCandidate[]>([]);
+  const [approversLoading, setApproversLoading] = useState(apiSession);
+  const [approversError, setApproversError] = useState('');
+  const [approverId, setApproverId] = useState('');
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
-  const [submitting, setSubmitting] = useState(false);
 
-  const selectedApprover = approverOptions.find((o) => o.value === approvalAuthority);
+  useEffect(() => {
+    let cancelled = false;
+    if (!apiSession) {
+      const allowed = allowedRolesFor(role);
+      const inferred: LeaveApproverCandidate[] = [];
+      for (const e of data.employees) {
+        if (e.id === myId) continue;
+        const deptName =
+          data.departments.find((d) => d.id === e.dept)?.name?.toLowerCase() ?? '';
+        const designation = (e.designation || '').toLowerCase();
+        const rawRole = (e.role || '').toUpperCase();
+        let inferredRole = rawRole;
+        if (!inferredRole) {
+          if (deptName.includes('human') || designation.includes('hr')) inferredRole = 'HR';
+          else if (designation.includes('manager') || designation.includes('lead')) inferredRole = 'MANAGER';
+          else if (designation.includes('admin')) inferredRole = 'ADMIN';
+          else if (designation.includes('super admin')) inferredRole = 'SUPER_ADMIN';
+          else inferredRole = 'EMPLOYEE';
+        }
+        if (!allowed.includes(inferredRole)) continue;
+        const authority = authorityForRole(inferredRole);
+        if (!authority) continue;
+        inferred.push({
+          id: e.id,
+          name: e.name,
+          fullName: e.name,
+          email: e.email || '',
+          role: inferredRole,
+          roleLabel: titleRole(inferredRole),
+          authority,
+          employeeId: e.id,
+          department: deptName,
+          designation: e.designation || '',
+          isReportingManager: me?.manager === e.id,
+        });
+      }
+      inferred.sort((a, b) => {
+        if (a.isReportingManager !== b.isReportingManager) return a.isReportingManager ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      setApprovers(inferred);
+      setApproversLoading(false);
+      setApproversError('');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setApproversLoading(true);
+    setApproversError('');
+    officialFetchLeaveApprovers()
+      .then((list) => {
+        if (cancelled) return;
+        setApprovers(list);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setApprovers([]);
+        setApproversError(apiErrorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setApproversLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiSession, role, data.employees, data.departments, myId, me?.manager]);
+
+  const selectedApprover = approvers.find((a) => a.id === approverId);
 
   const workDays = useMemo(
     () => (from && to && from <= to ? countWorkingDays(from, to, data.holidays) : 0),
     [from, to, data.holidays],
   );
 
+  const onPickFile = (next: File | null) => {
+    if (!next) {
+      setAttachment(null);
+      return;
+    }
+    const lower = next.name.toLowerCase();
+    const extensionOk = ALLOWED_ATTACHMENT_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    if (!extensionOk || (next.type && !ALLOWED_ATTACHMENT_MIME.has(next.type))) {
+      setErrors(['Attachment must be a PDF, image (JPG/PNG) or Word document.']);
+      setAttachment(null);
+      return;
+    }
+    if (next.size > MAX_ATTACHMENT_BYTES) {
+      setErrors(['Attachment must be 10 MB or smaller.']);
+      setAttachment(null);
+      return;
+    }
+    setErrors([]);
+    setAttachment(next);
+  };
+
   const submit = async () => {
+    if (submitting) return;
     const problems: string[] = [];
     const bad: Record<string, boolean> = {};
 
@@ -95,9 +215,13 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
       problems.push('Reason cannot be empty.');
       bad.reason = true;
     }
-    if (!selfOnly && approverOptions.length && !selectedApprover) {
-      problems.push('Select who should approve this leave request.');
-      bad.approvalAuthority = true;
+    if (!selectedApprover) {
+      problems.push(
+        approvers.length
+          ? 'Select who should approve this leave request.'
+          : 'No authorized approver is currently available for your role.',
+      );
+      bad.approverId = true;
     }
     if (from && to && from <= to) {
       if (workDays === 0) problems.push('The selected dates fall only on weekends or holidays.');
@@ -117,92 +241,90 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
 
     setInvalid(bad);
     setErrors(problems);
-    if (problems.length) return;
+    if (problems.length || !selectedApprover) return;
 
+    setSubmitting(true);
+    try {
+      if (apiSession) {
+        const result = await officialCreateLeave(
+          {
+            type,
+            from,
+            to,
+            halfDay,
+            reason: reason.trim(),
+            emergencyContact: contact.trim() || undefined,
+            approverId: selectedApprover.id,
+            approvalAuthority: selectedApprover.authority,
+          },
+          attachment,
+        );
+        const realId = result.leave?._id ? String(result.leave._id) : '';
+        if (result.attachmentError) {
+          toast(
+            `Leave request${realId ? ` ${realId}` : ''} submitted, but the attachment could not be uploaded: ${result.attachmentError}`,
+            'error',
+          );
+        } else {
+          toast(
+            `Leave request${realId ? ` ${realId}` : ''} submitted — pending approval by ${selectedApprover.name}.`,
+            'success',
+          );
+        }
+        onClose();
+        return;
+      }
 
-    const authority: LeaveApprovalAuthority = selfOnly ? 'Self' : approvalAuthority;
-    const selfApproved = authority === 'Self';
-
-    if (isApiSession()) {
-      setSubmitting(true);
-      try {
-        await officialApplyLeave({
+      // Demo session fallback (the real session path above always calls the API).
+      const id = nextId('LR', 4);
+      dispatch({
+        type: 'add',
+        collection: 'leaveRequests',
+        prepend: true,
+        item: {
+          id,
+          employeeId: myId,
           type,
           from,
           to,
+          days: halfDay ? 0.5 : workDays,
           halfDay,
           reason: reason.trim(),
-          approvalAuthority: authority,
-        });
-        toast(
-          selfApproved
-            ? 'Leave request saved as approved.'
-            : `Leave request submitted to ${authority} for approval.`,
-          'success',
-        );
-        onClose();
-      } catch (error) {
-        toast(error instanceof Error ? error.message : 'Could not submit leave request. Please try again.', 'error');
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    const id = nextId('LR', 4);
-    const managerEmployee = me?.manager
-      ? data.employees.find((e) => e.id === me.manager)
-      : undefined;
-    dispatch({
-      type: 'add',
-      collection: 'leaveRequests',
-      prepend: true,
-      item: {
-        id,
-        employeeId: myId,
-        type,
-        from,
-        to,
-        days: halfDay ? 0.5 : workDays,
-        halfDay,
-        reason: reason.trim(),
-        emergencyContact: contact.trim(),
-        appliedOn: today,
-        status: selfApproved ? 'Approved' : 'Pending',
-        managerNote: selfApproved ? 'Self-approved' : '',
-        decisionNote: selfApproved ? 'Self-approved' : '',
-        approvalAuthority: authority,
-        selfApproved,
-        ...(selfApproved
-          ? {
-              decidedAt: new Date().toISOString(),
-              decidedById: user?.id ?? null,
-              decidedByName: user?.name ?? 'Self',
-            }
-          : {}),
-        ...(authority === 'Manager'
-          ? {
-              assignedApproverName: managerEmployee?.name ?? '',
-              assignedApproverRole: 'Manager',
-            }
-          : {}),
-      },
-    });
-    audit('Leave requested', id, me?.name ?? 'Employee');
-    if (selfApproved) {
-      audit('Leave self-approved', id, me?.name ?? 'Employee');
-    } else {
+          emergencyContact: contact.trim(),
+          appliedOn: today,
+          status: 'Pending',
+          managerNote: '',
+          decisionNote: '',
+          approvalAuthority: selectedApprover.authority,
+          assignedApproverId: selectedApprover.id,
+          assignedApproverName: selectedApprover.name,
+          assignedApproverRole: selectedApprover.role,
+          applicantRole: role,
+          selfApproved: false,
+          ...(attachment
+            ? {
+                attachment: {
+                  name: attachment.name,
+                  mimeType: attachment.type,
+                  size: attachment.size,
+                },
+              }
+            : {}),
+        },
+      });
+      audit('Leave requested', id, me?.name ?? 'Employee');
       notify(
-        `${me?.name ?? 'An employee'} applied for ${type} (${from}${to !== from ? ` – ${to}` : ''}) — sent to ${authority}`,
+        `${me?.name ?? 'An employee'} applied for ${type} (${from}${to !== from ? ` – ${to}` : ''}) — sent to ${selectedApprover.name}`,
       );
+      toast(`Leave request ${id} submitted — pending approval by ${selectedApprover.name}.`, 'success');
+      onClose();
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setErrors([message]);
+      toast(message, 'error');
+    } finally {
+      setSubmitting(false);
     }
-    toast(
-      selfApproved
-        ? `Leave request ${id} saved as Approved (self-approved)`
-        : `Leave request ${id} submitted — pending approval`,
-      'success',
-    );
-    onClose();
   };
 
   return (
@@ -211,11 +333,16 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
       onClose={onClose}
       footer={
         <>
-          <button className="btn btn-ghost" onClick={onClose} type="button">
+          <button className="btn btn-ghost" onClick={onClose} type="button" disabled={submitting}>
             Cancel
           </button>
-          <button className="btn btn-primary" onClick={submit} type="button" disabled={submitting}>
-            {submitting ? "Submitting…" : "Submit Leave Request"}
+          <button
+            className="btn btn-primary"
+            onClick={() => void submit()}
+            type="button"
+            disabled={submitting || approversLoading}
+          >
+            {submitting ? 'Submitting…' : 'Submit Leave Request'}
           </button>
         </>
       }
@@ -233,10 +360,13 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
 
       <div className={`field${invalid.type ? ' invalid' : ''}`}>
         <label htmlFor="alType">Leave type</label>
-        <select id="alType" value={type} onChange={(e) => setType(e.target.value)}>
+        <select
+          id="alType"
+          value={type}
+          onChange={(e) => setType(e.target.value)}
+          disabled={submitting}
+        >
           <option value="">Select leave type…</option>
-          {/* Real sessions can only file the types the server's Leave
-              model accepts; demo sessions keep the full catalogue. */}
           {(isApiSession() ? API_LEAVE_TYPES : LEAVE_TYPES).map((t) => (
             <option key={t} value={t}>
               {t}
@@ -254,6 +384,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
             type="date"
             min={today}
             value={from}
+            disabled={submitting}
             onChange={(e) => {
               setFrom(e.target.value);
               if (!to || to < e.target.value) setTo(e.target.value);
@@ -263,13 +394,25 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
         </div>
         <div className={`field${invalid.to ? ' invalid' : ''}`}>
           <label htmlFor="alTo">End date</label>
-          <input id="alTo" type="date" min={from || today} value={to} onChange={(e) => setTo(e.target.value)} />
+          <input
+            id="alTo"
+            type="date"
+            min={from || today}
+            value={to}
+            disabled={submitting}
+            onChange={(e) => setTo(e.target.value)}
+          />
           <div className="err">Pick a valid end date.</div>
         </div>
       </div>
 
       <label className="check-row">
-        <input type="checkbox" checked={halfDay} onChange={(e) => setHalfDay(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={halfDay}
+          disabled={submitting}
+          onChange={(e) => setHalfDay(e.target.checked)}
+        />
         Half day (single-day leave only)
       </label>
 
@@ -279,6 +422,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
           id="alReason"
           placeholder="Briefly describe the reason…"
           value={reason}
+          disabled={submitting}
           onChange={(e) => setReason(e.target.value)}
         />
         <div className="err">Reason cannot be empty.</div>
@@ -291,8 +435,25 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
           type="tel"
           placeholder="Phone number while on leave"
           value={contact}
+          disabled={submitting}
           onChange={(e) => setContact(e.target.value)}
         />
+      </div>
+
+      <div className="field">
+        <label htmlFor="alAttachment">Supporting document (optional)</label>
+        <input
+          id="alAttachment"
+          type="file"
+          accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
+          disabled={submitting}
+          onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
+        />
+        <div className="field-hint">
+          {attachment
+            ? `${attachment.name} · ${Math.max(1, Math.round(attachment.size / 1024))} KB`
+            : 'PDF, image or Word document, up to 10 MB.'}
+        </div>
       </div>
 
       <div className="field-hint">
@@ -301,35 +462,46 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
           : 'Pick a date range to see the working-day count.'}
       </div>
 
-      {selfOnly ? (
-        <div className="field">
-          <label>Approval</label>
-          <div className="info-note">
-            Admin / Super Admin leave is self-approved. Your request will be saved directly as
-            <b> Approved</b> with a self-approved note.
+      <div className={`field${invalid.approverId ? ' invalid' : ''}`}>
+        <label htmlFor="alApprover">Send for approval to</label>
+        {approversLoading ? (
+          <div className="info-note">Loading authorized approvers…</div>
+        ) : approversError ? (
+          <div className="form-error show" role="alert">
+            Could not load approvers: {approversError}
           </div>
-        </div>
-      ) : (
-        <div className={`field${invalid.approvalAuthority ? ' invalid' : ''}`}>
-          <label htmlFor="alApprovalAuthority">Send for approval to</label>
+        ) : approvers.length === 0 ? (
+          <div className="info-note">
+            No authorized approver is available for your role right now. Please contact HR/Admin.
+          </div>
+        ) : (
           <select
-            id="alApprovalAuthority"
-            value={approvalAuthority}
-            onChange={(e) => setApprovalAuthority(e.target.value as LeaveApprovalAuthority)}
+            id="alApprover"
+            value={approverId}
+            disabled={submitting}
+            onChange={(e) => setApproverId(e.target.value)}
           >
-            {approverOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
+            <option value="">Select an approver…</option>
+            {approvers.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name} — {candidate.roleLabel}
+                {candidate.isReportingManager ? ' (Reporting Manager)' : ''}
+                {candidate.department ? ` · ${candidate.department}` : ''}
               </option>
             ))}
           </select>
-          <div className="field-hint">
-            {selectedApprover?.hint ??
-              'Only the selected approver role/person receives this request.'}
-          </div>
-          <div className="err">Select who should approve this request.</div>
+        )}
+        <div className="field-hint">{approverHintForRole(role)}</div>
+        <div className="err">Select who should approve this request.</div>
+      </div>
+
+      {selectedApprover ? (
+        <div className="info-note">
+          Selected approver: <b>{selectedApprover.name}</b> ({selectedApprover.roleLabel})
+          {selectedApprover.email ? ` · ${selectedApprover.email}` : ''}. Only this person will see and
+          decide this request.
         </div>
-      )}
+      ) : null}
 
       {errors.length ? (
         <div className="form-error show" role="alert" style={{ marginTop: 10 }}>
