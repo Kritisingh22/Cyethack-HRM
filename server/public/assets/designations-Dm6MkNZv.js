@@ -1,1 +1,0 @@
-import{b2 as e}from"./index-Dm_DN76l.js";async function i(n){return e("POST","/api/departments",n)}async function o(n,t){return e("PATCH",`/api/departments/${encodeURIComponent(n)}`,t)}async function r(n){return e("POST","/api/designations",n)}async function s(n,t){return e("PATCH",`/api/designations/${encodeURIComponent(n)}`,t)}export{s as a,r as b,i as c,o as u};

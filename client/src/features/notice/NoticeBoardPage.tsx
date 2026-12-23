@@ -2,7 +2,7 @@
    Notice Board — company announcements, pinned first.
    HR/Admin publish and edit; everyone reads.
    ============================================================ */
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { Modal } from '@/components/ui/Modal';
 import { EmptyState, StatRow } from '@/components/ui/primitives';
@@ -12,6 +12,49 @@ import { useToast } from '@/context/ToastContext';
 import { useDrill } from '@/lib/useDrill';
 import { niceDate, todayISO } from '@/lib/date';
 import type { Announcement } from '@/types';
+
+interface AnnouncementItemProps {
+  announcement: Announcement;
+  canManage: boolean;
+  onEdit: (announcement: Announcement) => void;
+  onRemove: (announcement: Announcement) => void;
+}
+
+/* Kept outside the page and memoized so unrelated announcement rows do not
+   re-render on every keystroke inside the announcement form. */
+const AnnouncementItem = memo(function AnnouncementItem({
+  announcement: a,
+  canManage,
+  onEdit,
+  onRemove,
+}: AnnouncementItemProps) {
+  return (
+    <div className="ann" style={{ position: 'relative' }}>
+      <b>
+        {a.pinned ? (
+          <span style={{ color: 'var(--teal-bright)', marginRight: 6, display: 'inline-flex', verticalAlign: -2 }}>
+            <Icon name="pin" size={14} />
+          </span>
+        ) : null}
+        {a.title}
+      </b>
+      <p style={{ whiteSpace: 'normal' }}>{a.body}</p>
+      <span className="meta">
+        {a.author} · {niceDate(a.date)}
+      </span>
+      {canManage ? (
+        <div className="act-btns no-print" style={{ position: 'absolute', top: 14, right: 14 }}>
+          <button className="btn btn-outline btn-sm" onClick={() => onEdit(a)} type="button">
+            Edit
+          </button>
+          <button className="btn btn-danger-outline btn-sm" onClick={() => onRemove(a)} type="button">
+            Delete
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
 export function NoticeBoardPage() {
   const { data, dispatch, audit, notify, nextId } = useApp();
@@ -42,19 +85,35 @@ export function NoticeBoardPage() {
     });
   }, [data.announcements, drill]);
 
-  const openCreate = () => {
+  const stats = useMemo(() => {
+    const month = todayISO().slice(0, 7);
+    return [
+      { k: 'Announcements', v: data.announcements.length },
+      { k: 'Pinned', v: data.announcements.filter((a) => a.pinned).length },
+      { k: 'This month', v: data.announcements.filter((a) => a.date.slice(0, 7) === month).length },
+    ];
+  }, [data.announcements]);
+
+  const closeModal = useCallback(() => {
+    setCreating(false);
+    setEditing(null);
+  }, []);
+
+  const openCreate = useCallback(() => {
+    setEditing(null);
     setTitle('');
     setBody('');
     setPinned(false);
     setCreating(true);
-  };
+  }, []);
 
-  const openEdit = (a: Announcement) => {
+  const openEdit = useCallback((a: Announcement) => {
+    setCreating(false);
     setTitle(a.title);
     setBody(a.body);
     setPinned(a.pinned);
     setEditing(a);
-  };
+  }, []);
 
   const save = () => {
     if (!title.trim() || !body.trim()) {
@@ -84,12 +143,12 @@ export function NoticeBoardPage() {
     setEditing(null);
   };
 
-  const remove = (a: Announcement) => {
+  const remove = useCallback((a: Announcement) => {
     dispatch({ type: 'remove', collection: 'announcements', id: a.id });
     audit('Announcement deleted', a.title);
     toast('Announcement removed.', 'info');
     setEditing(null);
-  };
+  }, [dispatch, audit, toast]);
 
   return (
     <div className="grid">
@@ -119,43 +178,20 @@ export function NoticeBoardPage() {
           </div>
         ) : null}
 
-        <StatRow
-          items={[
-            { k: 'Announcements', v: data.announcements.length },
-            { k: 'Pinned', v: data.announcements.filter((a) => a.pinned).length },
-            { k: 'This month', v: data.announcements.filter((a) => a.date.slice(0, 7) === todayISO().slice(0, 7)).length },
-          ]}
-        />
+        <StatRow items={stats} />
 
         {announcements.length === 0 ? (
           <EmptyState icon="megaphone" title="Nothing posted yet" sub="Announcements from HR will show up here." />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {announcements.map((a) => (
-              <div key={a.id} className="ann" style={{ position: 'relative' }}>
-                <b>
-                  {a.pinned ? (
-                    <span style={{ color: 'var(--teal-bright)', marginRight: 6, display: 'inline-flex', verticalAlign: -2 }}>
-                      <Icon name="pin" size={14} />
-                    </span>
-                  ) : null}
-                  {a.title}
-                </b>
-                <p style={{ whiteSpace: 'normal' }}>{a.body}</p>
-                <span className="meta">
-                  {a.author} · {niceDate(a.date)}
-                </span>
-                {canManage ? (
-                  <div className="act-btns no-print" style={{ position: 'absolute', top: 14, right: 14 }}>
-                    <button className="btn btn-outline btn-sm" onClick={() => openEdit(a)} type="button">
-                      Edit
-                    </button>
-                    <button className="btn btn-danger-outline btn-sm" onClick={() => remove(a)} type="button">
-                      Delete
-                    </button>
-                  </div>
-                ) : null}
-              </div>
+              <AnnouncementItem
+                key={a.id}
+                announcement={a}
+                canManage={canManage}
+                onEdit={openEdit}
+                onRemove={remove}
+              />
             ))}
           </div>
         )}
@@ -164,20 +200,10 @@ export function NoticeBoardPage() {
       {creating || editing ? (
         <Modal
           title={editing ? 'Edit announcement' : 'New announcement'}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          onClose={closeModal}
           footer={
             <>
-              <button
-                className="btn btn-ghost"
-                onClick={() => {
-                  setCreating(false);
-                  setEditing(null);
-                }}
-                type="button"
-              >
+              <button className="btn btn-ghost" onClick={closeModal} type="button">
                 Cancel
               </button>
               <button className="btn btn-primary" onClick={save} type="button">
@@ -188,7 +214,13 @@ export function NoticeBoardPage() {
         >
           <div className="field">
             <label htmlFor="ann-title">Title</label>
-            <input id="ann-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Revised leave policy" />
+            <input
+              id="ann-title"
+              data-autofocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Revised leave policy"
+            />
           </div>
           <div className="field">
             <label htmlFor="ann-body">Message</label>

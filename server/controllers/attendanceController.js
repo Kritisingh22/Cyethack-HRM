@@ -89,28 +89,265 @@ async function inScope(user, employeeObjectId) {
   return ids.some((id) => String(id) === String(employeeObjectId));
 }
 
-/** Close any open (end === null) session at `at`, return the closed sessions. */
-function closeOpenSession(sessions, at) {
-  for (let i = sessions.length - 1; i >= 0; i--) {
-    if (!sessions[i].end) {
-      sessions[i].end = at;
-      break;
-    }
-  }
-  return sessions;
+/** Convert a date-ish value to epoch ms, or null when invalid. */
+function dateMs(value) {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  const ms = date.getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
-/** Recompute activeSeconds / pausedSeconds from closed sessions. */
-function computeTotals(sessions) {
+/** Recompute activeSeconds / pausedSeconds from closed sessions. When
+ * `openAsOf` is supplied, still-open segments are counted up to that instant
+ * for a live snapshot (the stored sessions array is left untouched). */
+function computeTotals(sessions, openAsOf = null) {
   let active = 0;
   let paused = 0;
-  for (const s of sessions) {
-    if (!s.start || !s.end) continue;
-    const secs = Math.max(0, (s.end.getTime() - s.start.getTime()) / 1000);
+  const openEndMs = dateMs(openAsOf);
+  for (const s of sessions || []) {
+    if (!s) continue;
+    const startMs = dateMs(s.start);
+    const endMs = s.end ? dateMs(s.end) : openEndMs;
+    if (startMs == null || endMs == null) continue;
+    const secs = Math.max(0, (endMs - startMs) / 1000);
     if (s.state === 'active') active += secs;
     else if (s.state === 'paused') paused += secs;
   }
   return { activeSeconds: Math.floor(active), pausedSeconds: Math.floor(paused) };
+}
+
+const SESSION_REASONS = [
+  'hidden',
+  'blur',
+  'idle',
+  'out-of-range',
+  'offline',
+  'check-in',
+  'check-out',
+  'resume',
+];
+
+function normalizeSessionReason(value, fallback) {
+  return typeof value === 'string' && SESSION_REASONS.includes(value) ? value : fallback;
+}
+
+function parseOptionalSessionId(value) {
+  if (value == null || value === '') return null;
+  const str = String(value);
+  if (!/^[0-9a-fA-F]{24}$/.test(str)) {
+    throw ApiError.badRequest('Invalid sessionId.');
+  }
+  return new mongoose.Types.ObjectId(str);
+}
+
+/** Resolve the exact open session this request is allowed to mutate. The
+ * session must belong to the caller's own attendance document for today. */
+function resolveOpenSession(sessions, requestedSessionId) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  if (requestedSessionId) {
+    const session = list.find(
+      (s) => s && s._id && String(s._id) === String(requestedSessionId),
+    );
+    if (!session) {
+      throw ApiError.notFound('Attendance session not found for this employee.');
+    }
+    if (session.end) {
+      throw ApiError.conflict('Attendance session is already closed.');
+    }
+    if (!session._id) {
+      throw ApiError.conflict('Active attendance session has no identifier.');
+    }
+    return session;
+  }
+  for (let i = list.length - 1; i >= 0; i--) {
+    const session = list[i];
+    if (session && !session.end) {
+      if (!session._id) {
+        throw ApiError.conflict('Active attendance session has no identifier.');
+      }
+      return session;
+    }
+  }
+  throw ApiError.conflict(
+    'No active attendance session was found. Please check in again or contact HR.',
+  );
+}
+
+const MAX_ATOMIC_ATTEMPTS = 25;
+
+/** Atomically apply a heartbeat/pause state to the active session.
+ *
+ * Invariants:
+ *  - Every write is a single-document atomic findOneAndUpdate scoped to the
+ *    caller's employee id, today's date, an open session id and checkOut=null.
+ *  - Same-state heartbeats update only scalar metadata (lastHeartbeatAt /
+ *    totals / status) and never rewrite the sessions array.
+ *  - State changes or timeout gaps close the targeted session by its `_id`
+ *    and append one new open session in the same atomic update.
+ *  - Concurrent changes cause a scoped retry instead of a Mongoose
+ *    VersionError from save(). */
+async function updateAttendanceSessionState({
+  me,
+  date,
+  now,
+  state,
+  reason,
+  requestedSessionId,
+  settings,
+  statusSettings,
+  allowGapRollover,
+  checkInMessage,
+}) {
+  const nowMs = now.getTime();
+  const timeoutMs = Math.max(1, Number(settingsTimeout(settings)) || 90) * 1000;
+  const fallbackReason = state === 'paused' ? 'idle' : 'resume';
+  const eventReason = normalizeSessionReason(reason, fallbackReason);
+
+  for (let attempt = 0; attempt < MAX_ATOMIC_ATTEMPTS; attempt++) {
+    const rec = await Attendance.findOne({ employee: me._id, date }).lean();
+    if (!rec || !rec.checkIn) {
+      throw ApiError.badRequest(checkInMessage);
+    }
+    if (rec.checkOut) {
+      throw ApiError.conflict('You have already checked out today.');
+    }
+
+    const target = resolveOpenSession(rec.sessions, requestedSessionId);
+    const targetId = target._id;
+    const targetIdStr = String(targetId);
+    const lastHbMs = dateMs(rec.lastHeartbeatAt);
+    const gapMs = lastHbMs != null ? Math.max(0, nowMs - lastHbMs) : 0;
+    const timeoutExceeded =
+      allowGapRollover && lastHbMs != null && gapMs > timeoutMs;
+    const stateChanged = target.state !== state;
+    const needsRollover = stateChanged || timeoutExceeded;
+    const closeAt = timeoutExceeded ? new Date(Math.min(lastHbMs, nowMs)) : now;
+
+    /* Ownership + exact active-session guard evaluated atomically by MongoDB. */
+    const filter = {
+      _id: rec._id,
+      employee: me._id,
+      date,
+      checkIn: { $ne: null },
+      checkOut: null,
+      sessions: { $elemMatch: { _id: targetId, end: null } },
+    };
+
+    if (!needsRollover) {
+      const totals = computeTotals(rec.sessions, now);
+      const status = computeStatus({
+        activeSeconds: totals.activeSeconds,
+        geofence: rec.geofence,
+        settings: statusSettings,
+        checkIn: rec.checkIn,
+      });
+
+      const updated = await Attendance.findOneAndUpdate(
+        filter,
+        {
+          $set: {
+            lastHeartbeatAt: now,
+            activeSeconds: totals.activeSeconds,
+            pausedSeconds: totals.pausedSeconds,
+            status,
+          },
+          $inc: { __v: 1 },
+        },
+        { new: true },
+      );
+      if (updated) {
+        return {
+          updated,
+          activeSeconds: totals.activeSeconds,
+          pausedSeconds: totals.pausedSeconds,
+          timeoutExceeded: false,
+          gapMs: 0,
+          eventReason,
+          offlineAt: null,
+        };
+      }
+      continue;
+    }
+
+    const closedSnapshot = (rec.sessions || []).map((s) => {
+      if (s && s._id && String(s._id) === targetIdStr && !s.end) {
+        return { ...s, end: closeAt };
+      }
+      return s;
+    });
+    const totals = computeTotals(closedSnapshot);
+    const status = computeStatus({
+      activeSeconds: totals.activeSeconds,
+      geofence: rec.geofence,
+      settings: statusSettings,
+      checkIn: rec.checkIn,
+    });
+    const newSessionId = new mongoose.Types.ObjectId();
+
+    /* Pipeline update closes only the targeted session inside the *current*
+       DB array (no stale full-array overwrite) and appends one new session. */
+    const updated = await Attendance.findOneAndUpdate(
+      filter,
+      [
+        {
+          $set: {
+            sessions: {
+              $concatArrays: [
+                {
+                  $map: {
+                    input: { $ifNull: ['$sessions', []] },
+                    as: 'session',
+                    in: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ['$$session._id', targetId] },
+                            { $eq: ['$$session.end', null] },
+                          ],
+                        },
+                        { $mergeObjects: ['$$session', { end: closeAt }] },
+                        '$$session',
+                      ],
+                    },
+                  },
+                },
+                [
+                  {
+                    _id: newSessionId,
+                    start: now,
+                    end: null,
+                    state,
+                    reason: eventReason,
+                  },
+                ],
+              ],
+            },
+            lastHeartbeatAt: now,
+            activeSeconds: totals.activeSeconds,
+            pausedSeconds: totals.pausedSeconds,
+            status,
+            __v: { $add: [{ $ifNull: ['$__v', 0] }, 1] },
+          },
+        },
+      ],
+      { new: true },
+    );
+    if (updated) {
+      return {
+        updated,
+        activeSeconds: totals.activeSeconds,
+        pausedSeconds: totals.pausedSeconds,
+        timeoutExceeded,
+        gapMs,
+        eventReason,
+        offlineAt: timeoutExceeded && lastHbMs != null ? new Date(lastHbMs) : null,
+      };
+    }
+  }
+
+  throw ApiError.conflict(
+    'Attendance was updated by another request. Please retry the heartbeat.',
+  );
 }
 
 /** Determine final day status from active seconds + geofence + settings. */
@@ -181,21 +418,21 @@ exports.me = catchAsync(async (req, res) => {
 
 /* ---- POST /api/attendance/check-in — mandatory check-in ---- */
 exports.checkIn = catchAsync(async (req, res) => {
-  // Run independent lookups in parallel: employee, today's attendance, settings.
-  const [me, rec, settings] = await Promise.all([
+  // Run independent lookups in parallel: employee + settings.
+  const [me, settings] = await Promise.all([
     myEmployee(req.user),
-    Attendance.findOne({ employee: req.user._id, date: serverDateStr() }).lean(),
     getCachedSettings(),
   ]);
 
   if (!me) throw ApiError.badRequest('No employee record is linked to your account.');
-  if (rec && rec.checkIn) {
-    throw ApiError.conflict('You have already checked in today.');
-  }
 
   const date = serverDateStr();
   const time = serverTimeStr();
   const now = serverNow();
+  const rec = await Attendance.findOne({ employee: me._id, date }).lean();
+  if (rec && rec.checkIn) {
+    throw ApiError.conflict('You have already checked in today.');
+  }
 
   // ---- consent & geolocation (mandatory) ----
   const { consentGiven, lat, lng, accuracy, clientTimestamp, timezone } = req.body || {};
@@ -237,7 +474,15 @@ exports.checkIn = catchAsync(async (req, res) => {
     capturedAt: now,
   };
 
-  const sessions = [{ start: now, end: null, state: 'active', reason: 'check-in' }];
+  const sessions = [
+    {
+      _id: new mongoose.Types.ObjectId(),
+      start: now,
+      end: null,
+      state: 'active',
+      reason: 'check-in',
+    },
+  ];
 
   const checkInDoc = {
     employee: me._id,
@@ -262,46 +507,52 @@ exports.checkIn = catchAsync(async (req, res) => {
     workingHoursMinutes: 0,
   };
 
+  const checkInFields = { ...checkInDoc };
+  delete checkInFields.employee;
+  delete checkInFields.date;
+
   let createdId;
   try {
     if (!rec) {
       const created = await Attendance.create(checkInDoc);
       createdId = created._id;
     } else {
-      /* Re-check-in on a row that exists but has no check-in yet. */
-      Object.assign(rec, {
-        user: me.user,
-        employeeName: me.fullName || null,
-        timezone: tz,
-        serverTimestamp: now,
-        clientTimestamp: clientTimestamp ? new Date(clientTimestamp) : null,
-        status,
-        checkIn: time,
-        checkInType: 'manual',
-        checkInDetail,
-        location: { lat: latitude, lng: longitude, verificationStatus },
-        geofence,
-        sessions,
-        consentGiven: true,
-        consentAt: now,
-        lastHeartbeatAt: now,
-        activeSeconds: 0,
-        pausedSeconds: 0,
-        workingHoursMinutes: 0,
-      });
-      await rec.save();
-      createdId = rec._id;
+      /* Re-check-in on a row that exists but has no check-in yet. Atomic
+         filter ensures two concurrent requests can never both claim it. */
+      const updated = await Attendance.findOneAndUpdate(
+        { _id: rec._id, employee: me._id, date, checkIn: null },
+        { $set: checkInFields, $inc: { __v: 1 } },
+        { new: true, runValidators: true },
+      );
+      if (!updated) {
+        throw ApiError.conflict('You have already checked in today.');
+      }
+      createdId = updated._id;
     }
   } catch (err) {
     /* Unique index on { employee, date } guards against concurrent check-ins. */
     if (err.code === 11000 || (err.name === 'MongoServerError' && err.code === 11000)) {
-      const existing = await Attendance.findOne({ employee: me._id, date });
+      const existing = await Attendance.findOne({ employee: me._id, date }).lean();
       if (existing && existing.checkIn) {
         throw ApiError.conflict('You have already checked in today.');
       }
+      if (existing && !existing.checkIn) {
+        const updated = await Attendance.findOneAndUpdate(
+          { _id: existing._id, employee: me._id, date, checkIn: null },
+          { $set: checkInFields, $inc: { __v: 1 } },
+          { new: true, runValidators: true },
+        );
+        if (updated) {
+          createdId = updated._id;
+        } else {
+          throw ApiError.conflict('You have already checked in today.');
+        }
+      } else {
+        throw err;
+      }
+    } else {
       throw err;
     }
-    throw err;
   }
 
   // Fire-and-forget: don't block the response on audit/event writes.
@@ -358,72 +609,49 @@ exports.heartbeat = catchAsync(async (req, res) => {
   if (state !== 'active' && state !== 'paused') {
     throw ApiError.badRequest("state must be 'active' or 'paused'.");
   }
-
+  const requestedSessionId = parseOptionalSessionId(req.body && req.body.sessionId);
   const settings = await getCachedSettings();
-  const rec = await Attendance.findOne({ employee: me._id, date });
-  if (!rec || !rec.checkIn) {
-    throw ApiError.badRequest('Check in first before sending heartbeats.');
-  }
 
-  const sessions = rec.sessions || [];
-  const last = sessions[sessions.length - 1];
-
-  // If a previous session is still open, close it. If there was a gap longer
-  // than the session timeout, close at the last heartbeat (do not count gap).
-  if (last && !last.end) {
-    let closeAt = now;
-    if (rec.lastHeartbeatAt) {
-      const gapMs = now.getTime() - rec.lastHeartbeatAt.getTime();
-      const timeoutMs = ((settingsTimeout(settings) || 90) * 1000);
-      if (gapMs > timeoutMs) {
-        closeAt = rec.lastHeartbeatAt;
-        // Record an offline gap event
-        AttendanceEvent.create({
-          employee: me._id,
-          user: me.user,
-          date,
-          type: 'offline',
-          reason: 'offline',
-          at: rec.lastHeartbeatAt,
-          details: { gapSeconds: Math.floor(gapMs / 1000) },
-        }).catch((e) => console.error('[heartbeat] AttendanceEvent.create failed:', e.message));
-      }
-    }
-    last.end = closeAt;
-  }
-
-  // Push the new session (open, no end yet).
-  sessions.push({ start: now, end: null, state, reason: reason || (state === 'paused' ? 'idle' : 'resume') });
-
-  const totals = computeTotals(sessions);
-
-  rec.sessions = sessions;
-  rec.lastHeartbeatAt = now;
-  rec.activeSeconds = totals.activeSeconds;
-  rec.pausedSeconds = totals.pausedSeconds;
-  rec.status = computeStatus({
-    activeSeconds: totals.activeSeconds,
-    geofence: rec.geofence,
+  const result = await updateAttendanceSessionState({
+    me,
+    date,
+    now,
+    state,
+    reason,
+    requestedSessionId,
     settings,
-    checkIn: rec.checkIn,
+    statusSettings: settings,
+    allowGapRollover: true,
+    checkInMessage: 'Check in first before sending heartbeats.',
   });
-  await rec.save();
+
+  if (result.offlineAt) {
+    AttendanceEvent.create({
+      employee: me._id,
+      user: me.user,
+      date,
+      type: 'offline',
+      reason: 'offline',
+      at: result.offlineAt,
+      details: { gapSeconds: Math.floor(result.gapMs / 1000) },
+    }).catch((e) => console.error('[heartbeat] AttendanceEvent.create failed:', e.message));
+  }
 
   AttendanceEvent.create({
     employee: me._id,
     user: me.user,
     date,
     type: state === 'paused' ? 'pause' : 'resume',
-    reason: reason || (state === 'paused' ? 'idle' : 'resume'),
+    reason: result.eventReason,
     at: now,
-    details: { state, activeSeconds: totals.activeSeconds, pausedSeconds: totals.pausedSeconds },
+    details: { state, activeSeconds: result.activeSeconds, pausedSeconds: result.pausedSeconds },
   }).catch((e) => console.error('[heartbeat] AttendanceEvent.create failed:', e.message));
 
   res.json({
-    attendance: rec,
-    activeSeconds: totals.activeSeconds,
-    pausedSeconds: totals.pausedSeconds,
-    status: rec.status,
+    attendance: result.updated,
+    activeSeconds: result.activeSeconds,
+    pausedSeconds: result.pausedSeconds,
+    status: result.updated.status,
   });
 });
 
@@ -439,37 +667,27 @@ exports.pause = catchAsync(async (req, res) => {
   const date = serverDateStr();
   const now = serverNow();
   const { reason } = req.body || {};
+  const requestedSessionId = parseOptionalSessionId(req.body && req.body.sessionId);
 
-  const rec = await Attendance.findOne({ employee: me._id, date });
-  if (!rec || !rec.checkIn) {
-    throw ApiError.badRequest('Check in first before pausing.');
-  }
-
-  const sessions = rec.sessions || [];
-  const last = sessions[sessions.length - 1];
-  if (last && !last.end) last.end = now;
-
-  sessions.push({ start: now, end: null, state: 'paused', reason: reason || 'idle' });
-
-  const totals = computeTotals(sessions);
-  rec.sessions = sessions;
-  rec.lastHeartbeatAt = now;
-  rec.pausedSeconds = totals.pausedSeconds;
-  rec.activeSeconds = totals.activeSeconds;
-  rec.status = computeStatus({
-    activeSeconds: totals.activeSeconds,
-    geofence: rec.geofence,
+  const result = await updateAttendanceSessionState({
+    me,
+    date,
+    now,
+    state: 'paused',
+    reason,
+    requestedSessionId,
     settings: null,
-    checkIn: rec.checkIn,
+    statusSettings: null,
+    allowGapRollover: false,
+    checkInMessage: 'Check in first before pausing.',
   });
-  await rec.save();
 
   AttendanceEvent.create({
     employee: me._id,
     user: me.user,
     date,
     type: 'pause',
-    reason: reason || 'idle',
+    reason: result.eventReason,
     at: now,
     details: { state: 'paused' },
   }).catch((e) => console.error('[pause] AttendanceEvent.create failed:', e.message));
@@ -477,11 +695,15 @@ exports.pause = catchAsync(async (req, res) => {
   logAudit(req, {
     action: 'attendance.pause',
     targetType: 'Attendance',
-    targetId: String(rec._id),
-    description: `Paused at ${serverTimeStr()} (${reason || 'idle'})`,
+    targetId: String(result.updated._id),
+    description: `Paused at ${serverTimeStr()} (${result.eventReason})`,
   });
 
-  res.json({ attendance: rec, activeSeconds: totals.activeSeconds, pausedSeconds: totals.pausedSeconds });
+  res.json({
+    attendance: result.updated,
+    activeSeconds: result.activeSeconds,
+    pausedSeconds: result.pausedSeconds,
+  });
 });
 
 /* ---- POST /api/attendance/check-out ---- */
@@ -492,14 +714,7 @@ exports.checkOut = catchAsync(async (req, res) => {
   const date = serverDateStr();
   const time = serverTimeStr();
   const now = serverNow();
-
-  const rec = await Attendance.findOne({ employee: me._id, date });
-  if (!rec || !rec.checkIn) {
-    throw ApiError.badRequest('Check in first, then check out.');
-  }
-  if (rec.checkOut) {
-    throw ApiError.conflict('You have already checked out today.');
-  }
+  const settings = await getCachedSettings();
 
   // ---- optional geolocation at check-out ----
   const { lat, lng, accuracy, clientTimestamp } = req.body || {};
@@ -509,59 +724,231 @@ exports.checkOut = catchAsync(async (req, res) => {
     const latitude = Number(lat);
     const longitude = Number(lng);
     if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-      const settings = await getCachedSettings();
       geofenceOut = checkGeofence(latitude, longitude, settings);
       verificationStatusOut = locationVerificationStatus(geofenceOut, settings);
     }
   }
 
   const checkOutDetail = {
-    lat: geofenceOut ? Number(lat) : undefined,
-    lng: geofenceOut ? Number(lng) : undefined,
-    accuracy: Number.isFinite(Number(accuracy)) ? Number(accuracy) : undefined,
     ip: req.ip,
     device: req.headers['user-agent'] || '',
     capturedAt: now,
   };
-
-  // Close all open sessions at now.
-  const sessions = rec.sessions || [];
-  closeOpenSession(sessions, now);
-  const totals = computeTotals(sessions);
-
-  const settings = await getCachedSettings();
-  const status = computeStatus({
-    activeSeconds: totals.activeSeconds,
-    geofence: rec.geofence,
-    settings,
-    checkIn: rec.checkIn,
-  });
-
-  // Server-computed working duration from check-in to check-out.
-  let workingHoursMinutes = 0;
-  if (rec.checkIn) {
-    const [checkInH, checkInM] = rec.checkIn.split(':').map(Number);
-    const [checkOutH, checkOutM] = time.split(':').map(Number);
-    const checkInMs = checkInH * 60 + checkInM;
-    const checkOutMs = checkOutH * 60 + checkOutM;
-    workingHoursMinutes = Math.max(0, checkOutMs - checkInMs);
-  }
-
-  rec.checkOut = time;
-  rec.checkOutType = 'manual';
-  rec.checkOutDetail = checkOutDetail;
-  rec.sessions = sessions;
-  rec.lastHeartbeatAt = now;
-  rec.activeSeconds = totals.activeSeconds;
-  rec.pausedSeconds = totals.pausedSeconds;
-  rec.status = status;
-  rec.serverTimestamp = now;
-  if (clientTimestamp) rec.clientTimestamp = new Date(clientTimestamp);
-  rec.workingHoursMinutes = workingHoursMinutes;
   if (geofenceOut) {
-    rec.location = { ...(rec.location || {}), lat: Number(lat), lng: Number(lng), verificationStatus: verificationStatusOut };
+    checkOutDetail.lat = Number(lat);
+    checkOutDetail.lng = Number(lng);
   }
-  await rec.save();
+  if (Number.isFinite(Number(accuracy))) checkOutDetail.accuracy = Number(accuracy);
+
+  const minActiveSeconds =
+    settings && settings.minActiveHours ? settings.minActiveHours * 3600 : 8 * 3600;
+  const halfActiveSeconds = minActiveSeconds / 2;
+
+  /* Close any open session inside the pipeline and compute totals from the
+     live DB sessions array. This makes check-out safe against a concurrent
+     heartbeat/pause and avoids any full-document save + VersionError. */
+  const closedSessionsExpr = {
+    $map: {
+      input: { $ifNull: ['$sessions', []] },
+      as: 'session',
+      in: {
+        $cond: [
+          {
+            $or: [
+              { $eq: ['$$session.end', null] },
+              { $eq: [{ $type: '$$session.end' }, 'missing'] },
+            ],
+          },
+          { $mergeObjects: ['$$session', { end: now }] },
+          '$$session',
+        ],
+      },
+    },
+  };
+  const sessionDurationMsExpr = (sessionVar) => ({
+    $cond: [
+      {
+        $and: [
+          { $eq: [{ $type: `${sessionVar}.start` }, 'date'] },
+          { $eq: [{ $type: `${sessionVar}.end` }, 'date'] },
+        ],
+      },
+      { $subtract: [`${sessionVar}.end`, `${sessionVar}.start`] },
+      0,
+    ],
+  });
+  const totalsExpr = {
+    $reduce: {
+      input: closedSessionsExpr,
+      initialValue: { activeMs: 0, pausedMs: 0 },
+      in: {
+        $let: {
+          vars: { durationMs: sessionDurationMsExpr('$$this') },
+          in: {
+            activeMs: {
+              $add: [
+                '$$value.activeMs',
+                {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: ['$$this.state', 'active'] },
+                        { $gt: ['$$durationMs', 0] },
+                      ],
+                    },
+                    '$$durationMs',
+                    0,
+                  ],
+                },
+              ],
+            },
+            pausedMs: {
+              $add: [
+                '$$value.pausedMs',
+                {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: ['$$this.state', 'paused'] },
+                        { $gt: ['$$durationMs', 0] },
+                      ],
+                    },
+                    '$$durationMs',
+                    0,
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+
+  let updated = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const rec = await Attendance.findOne({ employee: me._id, date }).lean();
+    if (!rec || !rec.checkIn) {
+      throw ApiError.badRequest('Check in first, then check out.');
+    }
+    if (rec.checkOut) {
+      throw ApiError.conflict('You have already checked out today.');
+    }
+
+    // Server-computed working duration from check-in to check-out.
+    let workingHoursMinutes = 0;
+    if (rec.checkIn) {
+      const [checkInH, checkInM] = String(rec.checkIn).split(':').map(Number);
+      const [checkOutH, checkOutM] = time.split(':').map(Number);
+      const checkInMs = checkInH * 60 + checkInM;
+      const checkOutMs = checkOutH * 60 + checkOutM;
+      workingHoursMinutes = Math.max(0, checkOutMs - checkInMs);
+    }
+
+    const siteBlocked = Boolean(
+      settings &&
+        settings.blockOutsideLocation === true &&
+        rec.geofence &&
+        rec.geofence.inRange === false,
+    );
+    const statusExpr = siteBlocked
+      ? 'outside-location'
+      : {
+          $cond: [
+            { $gte: ['$activeSeconds', minActiveSeconds] },
+            'present',
+            {
+              $cond: [
+                { $gte: ['$activeSeconds', halfActiveSeconds] },
+                'half-day',
+                'absent',
+              ],
+            },
+          ],
+        };
+
+    const pipeline = [
+      {
+        $set: {
+          sessions: closedSessionsExpr,
+          _attendanceTotals: totalsExpr,
+          lastHeartbeatAt: now,
+          checkOut: time,
+          checkOutType: 'manual',
+          checkOutDetail,
+          serverTimestamp: now,
+          workingHoursMinutes,
+          ...(clientTimestamp ? { clientTimestamp: new Date(clientTimestamp) } : {}),
+          ...(geofenceOut
+            ? {
+                location: {
+                  ...(rec.location || {}),
+                  lat: Number(lat),
+                  lng: Number(lng),
+                  verificationStatus: verificationStatusOut,
+                },
+              }
+            : {}),
+          __v: { $add: [{ $ifNull: ['$__v', 0] }, 1] },
+        },
+      },
+      {
+        $set: {
+          activeSeconds: {
+            $floor: {
+              $divide: [{ $ifNull: ['$_attendanceTotals.activeMs', 0] }, 1000],
+            },
+          },
+          pausedSeconds: {
+            $floor: {
+              $divide: [{ $ifNull: ['$_attendanceTotals.pausedMs', 0] }, 1000],
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          status: statusExpr,
+        },
+      },
+      { $unset: ['_attendanceTotals'] },
+    ];
+
+    const updatedDoc = await Attendance.findOneAndUpdate(
+      {
+        _id: rec._id,
+        employee: me._id,
+        date,
+        checkIn: rec.checkIn,
+        checkOut: null,
+      },
+      pipeline,
+      { new: true },
+    );
+    if (updatedDoc) {
+      updated = updatedDoc;
+      break;
+    }
+  }
+
+  if (!updated) {
+    const latest = await Attendance.findOne({ employee: me._id, date }).lean();
+    if (!latest || !latest.checkIn) {
+      throw ApiError.badRequest('Check in first, then check out.');
+    }
+    if (latest.checkOut) {
+      throw ApiError.conflict('You have already checked out today.');
+    }
+    throw ApiError.conflict(
+      'Attendance could not be checked out due to a concurrent update. Please retry.',
+    );
+  }
+
+  const activeSeconds = Number.isFinite(updated.activeSeconds) ? updated.activeSeconds : 0;
+  const pausedSeconds = Number.isFinite(updated.pausedSeconds) ? updated.pausedSeconds : 0;
+  const workingHoursMinutes = Number.isFinite(updated.workingHoursMinutes)
+    ? updated.workingHoursMinutes
+    : 0;
 
   AttendanceEvent.create({
     employee: me._id,
@@ -570,21 +957,21 @@ exports.checkOut = catchAsync(async (req, res) => {
     type: 'check-out',
     reason: 'check-out',
     at: now,
-    details: { activeSeconds: totals.activeSeconds, pausedSeconds: totals.pausedSeconds, geofence: geofenceOut },
+    details: { activeSeconds, pausedSeconds, geofence: geofenceOut },
   }).catch((e) => console.error('[checkout] AttendanceEvent.create failed:', e.message));
 
   logAudit(req, {
     action: 'attendance.check_out',
     targetType: 'Attendance',
-    targetId: String(rec._id),
-    description: `Checked out at ${time} on ${date} — active ${Math.floor(totals.activeSeconds / 3600)}h ${Math.floor((totals.activeSeconds % 3600) / 60)}m`,
+    targetId: String(updated._id),
+    description: `Checked out at ${time} on ${date} — active ${Math.floor(activeSeconds / 3600)}h ${Math.floor((activeSeconds % 3600) / 60)}m`,
   });
 
   res.json({
-    attendance: rec,
-    activeSeconds: totals.activeSeconds,
-    pausedSeconds: totals.pausedSeconds,
-    status,
+    attendance: updated,
+    activeSeconds,
+    pausedSeconds,
+    status: updated.status,
     workingHoursMinutes,
   });
 });
@@ -743,18 +1130,31 @@ exports.update = catchAsync(async (req, res) => {
     throw ApiError.forbidden('You do not have permission to update attendance records.');
   }
 
-  const rec = await Attendance.findById(req.params.id);
+  const rec = await Attendance.findById(req.params.id).select('_id employee').lean();
   if (!rec) throw ApiError.notFound('Attendance record not found.');
 
   if (!(await inScope(req.user, rec.employee))) {
     throw ApiError.forbidden('You are not authorized to modify this employee\'s attendance.');
   }
 
+  const updates = {};
   ['status', 'checkIn', 'checkOut', 'note'].forEach((k) => {
-    if (req.body[k] !== undefined) rec[k] = req.body[k];
+    if (req.body[k] !== undefined) updates[k] = req.body[k];
   });
-  await rec.save();
-  res.json({ attendance: rec });
+
+  /* Atomic field update: never overwrites heartbeat-owned sessions/totals and
+     never fails with VersionError if a heartbeat lands concurrently. */
+  const update =
+    Object.keys(updates).length > 0
+      ? { $set: updates, $inc: { __v: 1 } }
+      : { $inc: { __v: 1 } };
+  const updated = await Attendance.findOneAndUpdate(
+    { _id: rec._id },
+    update,
+    { new: true, runValidators: true },
+  );
+  if (!updated) throw ApiError.notFound('Attendance record not found.');
+  res.json({ attendance: updated });
 });
 
 exports.weeklySummary = catchAsync(async (req, res) => {

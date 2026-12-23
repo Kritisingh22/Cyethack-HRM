@@ -19,6 +19,10 @@ export interface ModalProps {
 export function Modal({ title, onClose, children, footer, large, className }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<Element | null>(null);
+  /* Keep the latest close handler without making the focus-management effect
+     rerun on every parent render (which used to steal focus mid-typing). */
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     lastFocus.current = document.activeElement;
@@ -29,14 +33,15 @@ export function Modal({ title, onClose, children, footer, large, className }: Mo
             (el) => el.offsetParent !== null || el === document.activeElement,
           )
         : [];
-    const first = focusables()[0];
+    const preferred = node?.querySelector<HTMLElement>('[data-autofocus]');
+    const first = preferred || focusables()[0];
     if (first) first.focus();
     else node?.focus();
 
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (ev.key !== 'Tab' || !node) return;
@@ -55,9 +60,10 @@ export function Modal({ title, onClose, children, footer, large, className }: Mo
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
-      if (lastFocus.current instanceof HTMLElement) lastFocus.current.focus();
+      const previous = lastFocus.current;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
