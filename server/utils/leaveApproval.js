@@ -314,6 +314,16 @@ async function resolveApproverForCreate({
     }
   }
 
+  const eligible = await listEligibleApprovers({
+    applicantRole: applicantUser?.role,
+    applicantUserId: applicantUser?._id,
+    employee,
+  });
+  if (!eligible.length) {
+    throw ApiError.badRequest(
+      "No authorized individual approver is available for your leave request. Ask HR/Admin to activate an eligible approver.",
+    );
+  }
   throw ApiError.badRequest(
     "Select an individual authorized approver for this leave request.",
   );

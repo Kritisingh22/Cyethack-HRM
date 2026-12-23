@@ -700,7 +700,7 @@ export interface LeaveRequest {
   decidedAt?: string | null;
 }
 
-/** One eligible individual approver returned by /api/leaves/approvers. */
+/** One eligible individual approver returned by /api/leaves/eligible-approvers. */
 export interface LeaveApproverCandidate {
   id: string;
   name: string;

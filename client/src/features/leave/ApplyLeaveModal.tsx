@@ -139,10 +139,12 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
       .then((list) => {
         if (cancelled) return;
         setApprovers(list);
+        setApproverId((current) => (list.some((a) => a.id === current) ? current : ''));
       })
       .catch((err) => {
         if (cancelled) return;
         setApprovers([]);
+        setApproverId('');
         setApproversError(apiErrorMessage(err));
       })
       .finally(() => {
@@ -217,9 +219,11 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
     }
     if (!selectedApprover) {
       problems.push(
-        approvers.length
-          ? 'Select who should approve this leave request.'
-          : 'No authorized approver is currently available for your role.',
+        approversError
+          ? 'Could not load authorized approvers. Please retry.'
+          : approvers.length
+            ? 'Select who should approve this leave request.'
+            : 'No authorized approver is currently available for your role. Ask HR/Admin to activate an eligible approver.',
       );
       bad.approverId = true;
     }
@@ -255,6 +259,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
             reason: reason.trim(),
             emergencyContact: contact.trim() || undefined,
             approverId: selectedApprover.id,
+            approverRole: selectedApprover.role,
             approvalAuthority: selectedApprover.authority,
           },
           attachment,
@@ -340,7 +345,12 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
             className="btn btn-primary"
             onClick={() => void submit()}
             type="button"
-            disabled={submitting || approversLoading}
+            disabled={
+              submitting ||
+              approversLoading ||
+              Boolean(approversError) ||
+              approvers.length === 0
+            }
           >
             {submitting ? 'Submitting…' : 'Submit Leave Request'}
           </button>
@@ -485,6 +495,7 @@ export function ApplyLeaveModal({ presetDate, onClose }: ApplyLeaveModalProps) {
             {approvers.map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
                 {candidate.name} — {candidate.roleLabel}
+                {candidate.email ? ` · ${candidate.email}` : ''}
                 {candidate.isReportingManager ? ' (Reporting Manager)' : ''}
                 {candidate.department ? ` · ${candidate.department}` : ''}
               </option>

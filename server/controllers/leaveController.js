@@ -174,7 +174,8 @@ exports.my = catchAsync(async (req, res) => {
   res.json({ count: leaves.length, leaves });
 });
 
-/* GET /api/leaves/approvers — individual authorized approvers for the caller. */
+/* GET /api/leaves/eligible-approvers (alias: /approvers) — individual
+ * authorized approvers for the caller, derived from the applicant's role. */
 exports.approvers = catchAsync(async (req, res) => {
   if (
     !userHasPermission(req.user, "leaves:read") &&

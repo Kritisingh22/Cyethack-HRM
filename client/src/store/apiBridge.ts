@@ -163,7 +163,17 @@ async function fetchLeavesPatch(): Promise<Partial<AppData>> {
 /* ---------------- leave workflow: selected approver + real API actions ---------------- */
 
 export async function officialFetchLeaveApprovers(): Promise<LeaveApproverCandidate[]> {
-  const body = await apiGet<{ approvers: LeaveApproverCandidate[] }>('/api/leaves/approvers');
+  let body: { approvers: LeaveApproverCandidate[] };
+  try {
+    body = await apiGet<{ approvers: LeaveApproverCandidate[] }>('/api/leaves/eligible-approvers');
+  } catch (err) {
+    // Fallback for deployments still running the earlier endpoint path.
+    if (err instanceof ApiError && err.status === 404) {
+      body = await apiGet<{ approvers: LeaveApproverCandidate[] }>('/api/leaves/approvers');
+    } else {
+      throw err;
+    }
+  }
   return body.approvers || [];
 }
 
@@ -184,6 +194,7 @@ export interface OfficialCreateLeaveInput {
   reason: string;
   emergencyContact?: string;
   approverId: string;
+  approverRole?: string;
   approvalAuthority?: string;
 }
 
@@ -199,6 +210,7 @@ export async function officialCreateLeave(
     reason: input.reason,
     emergencyContact: input.emergencyContact || undefined,
     selectedApproverId: input.approverId,
+    selectedApproverRole: input.approverRole || undefined,
     approvalAuthority: input.approvalAuthority || undefined,
   });
   let attachmentError: string | undefined;

@@ -24,7 +24,8 @@ router.get('/balance', ctrl.balance);               // caller's own balance
 router.get('/calendar', ctrl.calendar);             // calendar view aggregated by date
 router.get('/approvals', ctrl.approvals);           // strict selected-approver queue/history
 router.get('/stats', ctrl.stats);                   // database-derived statistics
-router.get('/approvers', ctrl.approvers);           // eligible individual approvers for caller
+router.get('/eligible-approvers', ctrl.approvers);  // canonical: eligible individual approvers for caller
+router.get('/approvers', ctrl.approvers);           // backward-compatible alias
 router.post('/', ctrl.create);                      // submit a new Pending request
 router.put('/:id', ctrl.update);                    // approve/reject/cancel (checked in controller)
 router.post('/:id/approve', ctrl.approve);          // explicit decision aliases

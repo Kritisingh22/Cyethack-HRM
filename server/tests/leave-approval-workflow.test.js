@@ -235,7 +235,7 @@ async function balanceOf(session, type) {
     const unauth = await api("GET", "/api/leaves");
     ok("unauthenticated leave access -> 401", unauth.status === 401);
 
-    const empApprovers = await api("GET", "/api/leaves/approvers", { access: emp.access });
+    const empApprovers = await api("GET", "/api/leaves/eligible-approvers", { access: emp.access });
     const empApproverRoles = (empApprovers.data.approvers || []).map((a) => a.role);
     ok(
       "employee approvers: only active Manager/HR individuals, excludes self and inactive",
@@ -249,7 +249,39 @@ async function balanceOf(session, type) {
         !empApprovers.data.approvers.some((a) => a.id === String(custom.inactiveHr.user._id)),
       JSON.stringify(empApprovers.data),
     );
-    const hrApprovers = await api("GET", "/api/leaves/approvers", { access: hr.access });
+    const empApproverIds = (empApprovers.data.approvers || []).map((a) => a.id);
+    const empApproverUsers = await User.find({ _id: { $in: empApproverIds } })
+      .select("_id fullName email role status")
+      .lean();
+    ok(
+      "eligible-approvers returns actual active users with MongoDB _id, email and role",
+      empApprovers.status === 200 &&
+        empApprovers.data.approvers.length === empApproverUsers.length &&
+        empApprovers.data.approvers.every(
+          (a) =>
+            /^[a-f0-9]{24}$/i.test(String(a.id)) &&
+            a._id === a.id &&
+            Boolean(a.name) &&
+            Boolean(a.email) &&
+            Boolean(a.role) &&
+            empApproverUsers.some(
+              (u) =>
+                String(u._id) === a.id &&
+                u.status === "active" &&
+                u.email === a.email &&
+                u.role === a.role,
+            ),
+        ),
+      JSON.stringify({ approvers: empApprovers.data.approvers, users: empApproverUsers }),
+    );
+    const legacyApproversAlias = await api("GET", "/api/leaves/approvers", { access: emp.access });
+    ok(
+      "legacy /api/leaves/approvers alias returns the same individual approvers",
+      legacyApproversAlias.status === 200 &&
+        JSON.stringify((legacyApproversAlias.data.approvers || []).map((a) => a.id)) ===
+          JSON.stringify(empApproverIds),
+    );
+    const hrApprovers = await api("GET", "/api/leaves/eligible-approvers", { access: hr.access });
     ok(
       "HR approvers: Manager/Admin/Super Admin, excludes self",
       hrApprovers.status === 200 &&
@@ -257,7 +289,7 @@ async function balanceOf(session, type) {
         hrApprovers.data.approvers.every((a) => ["MANAGER", "ADMIN", "SUPER_ADMIN"].includes(a.role)) &&
         !hrApprovers.data.approvers.some((a) => a.id === String(jayaUser._id)),
     );
-    const mgrApprovers = await api("GET", "/api/leaves/approvers", { access: mgr.access });
+    const mgrApprovers = await api("GET", "/api/leaves/eligible-approvers", { access: mgr.access });
     ok(
       "Manager approvers: HR/Admin/Super Admin, excludes self",
       mgrApprovers.status === 200 &&
@@ -265,7 +297,7 @@ async function balanceOf(session, type) {
         mgrApprovers.data.approvers.every((a) => ["HR", "ADMIN", "SUPER_ADMIN"].includes(a.role)) &&
         !mgrApprovers.data.approvers.some((a) => a.id === String(suryaUser._id)),
     );
-    const adminApprovers = await api("GET", "/api/leaves/approvers", { access: admin.access });
+    const adminApprovers = await api("GET", "/api/leaves/eligible-approvers", { access: admin.access });
     ok(
       "Admin approvers: only Super Admin (another user), never self",
       adminApprovers.status === 200 &&
@@ -273,7 +305,7 @@ async function balanceOf(session, type) {
         adminApprovers.data.approvers.every((a) => a.role === "SUPER_ADMIN") &&
         !adminApprovers.data.approvers.some((a) => a.id === String(adminUser._id)),
     );
-    const superApprovers = await api("GET", "/api/leaves/approvers", { access: superadmin.access });
+    const superApprovers = await api("GET", "/api/leaves/eligible-approvers", { access: superadmin.access });
     ok(
       "Super Admin approvers: Admin or another Super Admin, excludes self",
       superApprovers.status === 200 &&
@@ -286,9 +318,19 @@ async function balanceOf(session, type) {
     // 1. Create validation + untrusted-field protection
     // =====================================================================
     const noApprover = await apply(emp, undefined);
-    ok("missing selected approver -> 400", noApprover.status === 400, JSON.stringify(noApprover.data));
+    ok(
+      "missing selected approver -> 400 with clear message",
+      noApprover.status === 400 &&
+        /individual authorized approver/i.test(JSON.stringify(noApprover.data)),
+      JSON.stringify(noApprover.data),
+    );
     const rolePoolOnly = await apply(emp, undefined, { approvalAuthority: "HR" });
-    ok("role-pool authority without individual approver -> 400", rolePoolOnly.status === 400);
+    ok(
+      "role-pool authority without individual approver -> 400 explains role pools cannot approve",
+      rolePoolOnly.status === 400 &&
+        /Role pools cannot approve/i.test(JSON.stringify(rolePoolOnly.data)),
+      JSON.stringify(rolePoolOnly.data),
+    );
     const selfAuth = await apply(emp, jayaUser._id, { approvalAuthority: "Self" });
     ok("approvalAuthority Self rejected for new requests -> 400", selfAuth.status === 400);
 
@@ -336,6 +378,7 @@ async function balanceOf(session, type) {
       status: "Approved",
       role: "ADMIN",
       assignedApproverRole: "ADMIN",
+      selectedApproverRole: "ADMIN",
       selfApproved: true,
       decidedBy: adminUser._id,
     });
@@ -894,6 +937,34 @@ async function balanceOf(session, type) {
       migrationAgain.status === 0,
       migrationAgain.stderr || migrationAgain.stdout || "",
     );
+
+    // Missing eligible approver: an Admin can only select a Super Admin. If no
+    // active Super Admin exists, the picker is empty and creation is rejected
+    // with a clear message instead of silently assigning a role pool.
+    const originalSuperAdmins = await User.find({ role: "SUPER_ADMIN" })
+      .select("_id status")
+      .lean();
+    await User.updateMany({ role: "SUPER_ADMIN" }, { $set: { status: "inactive" } });
+    try {
+      const noEligibleList = await api("GET", "/api/leaves/eligible-approvers", {
+        access: admin.access,
+      });
+      const noEligibleSubmit = await apply(admin, undefined);
+      ok(
+        "no eligible individual exists: picker is empty and create fails with clear 400",
+        noEligibleList.status === 200 &&
+          noEligibleList.data.count === 0 &&
+          Array.isArray(noEligibleList.data.approvers) &&
+          noEligibleList.data.approvers.length === 0 &&
+          noEligibleSubmit.status === 400 &&
+          /No authorized individual approver is available/i.test(JSON.stringify(noEligibleSubmit.data)),
+        JSON.stringify({ list: noEligibleList.data, submit: noEligibleSubmit.data }),
+      );
+    } finally {
+      for (const user of originalSuperAdmins) {
+        await User.updateOne({ _id: user._id }, { $set: { status: user.status } });
+      }
+    }
 
     // Summary sanity: every required workflow was directly exercised above.
     ok(
