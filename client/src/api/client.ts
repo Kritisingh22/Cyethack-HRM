@@ -457,6 +457,8 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
     } catch {
       throw new ApiError(0, 'The HR server is unreachable. Check that it is running and try again.');
     }
+    // Any mutation may change cached GET responses (task lists, summaries…).
+    if (init.method && init.method !== 'GET') invalidateGetCache();
     if (!res.ok) throw await errorFromResponse(res);
     return res;
   };
@@ -564,6 +566,7 @@ export async function apiUploadWithProgress<T>(
     );
   }
 
+  invalidateGetCache();
   onProgress?.(100);
   try {
     return JSON.parse(result.text) as T;

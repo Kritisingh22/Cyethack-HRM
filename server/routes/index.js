@@ -38,6 +38,7 @@ router.use('/payroll', require('./payrollRoutes'));
 router.use('/hiring', require('./hiringRoutes'));
 router.use('/performance', require('./performanceRoutes'));
 router.use('/projects', require('./projectRoutes'));
+router.use('/tasks', require('./taskRoutes'));
 router.use('/documents', require('./documentRoutes'));
 router.use('/files', require('./fileRoutes'));
 router.use('/notices', require('./noticeRoutes'));

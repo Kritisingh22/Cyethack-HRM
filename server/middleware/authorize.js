@@ -2,7 +2,7 @@
  * verified user, so these cannot be bypassed from the browser. Object-level
  * (row-level) ownership checks live in the controllers themselves. */
 const ApiError = require('../utils/ApiError');
-const { hasPermission, userHasPermission } = require('../utils/permissions');
+const { hasPermission, userHasPermission, userHasAnyPermission } = require('../utils/permissions');
 
 // require one of the given roles
 function requireRole(...roles) {
@@ -24,4 +24,14 @@ function requirePermission(permission) {
   };
 }
 
-module.exports = { requireRole, requirePermission };
+// require any one of the given "<resource>:<action>" permissions
+function requireAnyPermission(...permissions) {
+  return (req, res, next) => {
+    if (!req.user || !userHasAnyPermission(req.user, permissions)) {
+      return next(ApiError.forbidden('You do not have permission to perform this action.'));
+    }
+    next();
+  };
+}
+
+module.exports = { requireRole, requirePermission, requireAnyPermission };

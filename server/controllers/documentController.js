@@ -46,6 +46,12 @@ const {
 const cfg = require("../config/env");
 const redactSensitive = require("../utils/redactSensitive");
 const { runR2Diagnostic } = require("../services/r2Diagnostic");
+const {
+  isContextualDocument,
+  canAccessContextualDocument,
+  canDeleteContextualDocument,
+} = require("../utils/taskAccess");
+const { archiveScopedDocument } = require("../services/scopedDocuments");
 
 const SEES_ALL = ["ADMIN", "SUPER_ADMIN"];
 const CATEGORIES = Document.schema.path("category").enumValues;
@@ -62,6 +68,9 @@ async function myEmployee(user) {
 }
 async function canAccessDocument(user, doc) {
   if (!doc) return false;
+  if (isContextualDocument(doc)) {
+    return canAccessContextualDocument(user, doc);
+  }
   if (SEES_ALL.includes(user.role) || user.role === "HR" || user.role === "MANAGER") return true;
   if (user.role !== "EMPLOYEE") return false;
   if (isCompanyDocument(doc)) return true;
@@ -130,7 +139,9 @@ exports.list = catchAsync(async (req, res) => {
   // Optional ?scope=company|personal so each tab can ask for exactly its set.
   const scope = req.query.scope === "company" || req.query.scope === "personal" ? req.query.scope : null;
 
-  const clauses = [];
+  // Contextual project/task/recruitment documents are served by their own
+  // scoped endpoints, never mixed into the generic document register.
+  const clauses = [{ scope: { $nin: ["project", "task", "recruitment"] } }];
   if (scope === "company") clauses.push(companyScopeFilter());
   if (scope === "personal") clauses.push(personalScopeFilter());
 
@@ -532,14 +543,24 @@ exports.downloadByReference = catchAsync(async (req, res) => {
 /* DELETE /api/documents/:id  (documents:delete) — archive; retained
  * categories keep their bytes, everything else is removed from storage. */
 exports.remove = catchAsync(async (req, res) => {
+  const doc = await Document.findById(req.params.id);
+  if (!doc || doc.uploadStatus === "deleted") throw ApiError.notFound("Document not found.");
+
+  // Contextual documents use task/project/recruitment authorisation; the
+  // uploader may archive their own, HR/Admin (and in-scope Managers) may archive.
+  if (isContextualDocument(doc)) {
+    if (!(await canDeleteContextualDocument(req.user, doc))) {
+      throw ApiError.forbidden("You do not have permission to delete this document.");
+    }
+    const storageAction = await archiveScopedDocument(req, doc);
+    return res.json({ ok: true, archived: true, storageAction });
+  }
+
   // Check permission
   const isEmployee = req.user.role === "EMPLOYEE";
   if (!isEmployee && !userHasPermission(req.user, "documents:delete")) {
     throw ApiError.forbidden("You do not have permission to delete documents.");
   }
-
-  const doc = await Document.findById(req.params.id);
-  if (!doc || doc.uploadStatus === "deleted") throw ApiError.notFound("Document not found.");
 
   // IDOR check: documents:delete does not mean "delete anyone's document".
   if (isEmployee) {

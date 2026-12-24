@@ -16,6 +16,17 @@
  */
 const mongoose = require('mongoose');
 const Counter = require('./Counter');
+const { ROLES } = require('../utils/permissions');
+
+const CONTEXTUAL_SCOPES = ['project', 'task', 'recruitment'];
+const CONTEXTUAL_CATEGORIES = [
+  'Project Document',
+  'Task Document',
+  'Task Deliverable',
+  'Task Progress Update',
+  'Recruitment Document',
+  'Candidate Document',
+];
 
 const documentSchema = new mongoose.Schema(
   {
@@ -53,6 +64,7 @@ const documentSchema = new mongoose.Schema(
         'employee-guidelines',
         'company-circulars',
         'company-forms',
+        ...CONTEXTUAL_CATEGORIES,
       ],
       default: 'Other',
       index: true,
@@ -63,8 +75,13 @@ const documentSchema = new mongoose.Schema(
     employee: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', index: true },
     type: { type: String, trim: true, maxlength: 100 }, // e.g. 'Aadhaar', 'Offer Letter'
     visibility: { type: String, enum: ['private', 'hr', 'all'], default: 'private', index: true },
-    /** Scope: personal (subject's own), company (company-wide), hr_only (HR only). */
-    scope: { type: String, enum: ['personal', 'company', 'hr_only'], index: true },
+    /** Scope: personal (subject's own), company (company-wide), hr_only (HR only),
+     *  or contextual scopes owned by a project / task / recruitment record. */
+    scope: {
+      type: String,
+      enum: ['personal', 'company', 'hr_only', ...CONTEXTUAL_SCOPES],
+      index: true,
+    },
     // stored-file details (never the raw path exposed to clients)
     storageKey: { type: String, required: true }, // provider key (object-storage key)
     originalName: { type: String, required: true, maxlength: 255 },
@@ -98,8 +115,26 @@ const documentSchema = new mongoose.Schema(
     verifiedAt: { type: Date },
 
     // ---- payroll / entity linkage (payslip archives, etc.) ----
-    relatedModel: { type: String }, // e.g. 'Payroll'
+    relatedModel: { type: String }, // e.g. 'Payroll' / 'Project' / 'Task' / 'Recruitment'
     relatedId: { type: mongoose.Schema.Types.ObjectId },
+
+    // ---- project / task / recruitment document linkage ----
+    project: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', index: true },
+    task: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', index: true },
+    taskUpdate: { type: mongoose.Schema.Types.ObjectId, ref: 'TaskActivity' },
+    recruitment: { type: mongoose.Schema.Types.ObjectId, ref: 'Hiring', index: true },
+    recruitmentCandidateId: { type: mongoose.Schema.Types.ObjectId },
+    recruitmentCandidateName: { type: String, trim: true, maxlength: 200 },
+
+    /** Explicit extra access grants for contextual documents. Base access is
+     *  derived from the linked project/task/recruitment scope; these entries
+     *  grant access to additional users/employees/roles (e.g. an employee
+     *  explicitly authorised to view a candidate document). */
+    accessPermissions: {
+      roles: [{ type: String, enum: ROLES }],
+      users: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      employees: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }],
+    },
   },
   {
     timestamps: true,
@@ -107,12 +142,23 @@ const documentSchema = new mongoose.Schema(
       transform: (_doc, ret) => {
         // Public field aliases (kept in sync with the canonical internal names).
         // Storage internals are still stripped below — clients never see keys.
+        const contextual = CONTEXTUAL_SCOPES.includes(ret.scope);
         ret.documentName = ret.title;
         ret.documentCategory = ret.category;
-        ret.employeeId =
-          ret.employee && ret.employee._id
-            ? String(ret.employee._id)
-            : ret.employee || ret.owner || null;
+        if (contextual) {
+          // For contextual documents `owner` is an internal dedupe-context id,
+          // never an employee subject. Keep it out of the employee-facing field.
+          ret.contextOwner = ret.owner || null;
+          ret.employeeId = ret.employee
+            ? (ret.employee._id ? String(ret.employee._id) : ret.employee)
+            : null;
+          delete ret.owner;
+        } else {
+          ret.employeeId =
+            ret.employee && ret.employee._id
+              ? String(ret.employee._id)
+              : ret.employee || ret.owner || null;
+        }
         ret.uploadDate = ret.createdAt;
         if (!ret.fileExtension && ret.originalName) {
           const ext = String(ret.originalName).split('.').pop();
@@ -142,6 +188,10 @@ documentSchema.index({ driveFileId: 1 }, { sparse: true });
 documentSchema.index({ employee: 1, createdAt: -1 });
 documentSchema.index({ employee: 1, category: 1 });
 documentSchema.index({ relatedModel: 1, relatedId: 1 }, { sparse: true });
+documentSchema.index({ project: 1, uploadStatus: 1, createdAt: -1 }, { sparse: true });
+documentSchema.index({ task: 1, uploadStatus: 1, createdAt: -1 }, { sparse: true });
+documentSchema.index({ recruitment: 1, uploadStatus: 1, createdAt: -1 }, { sparse: true });
+documentSchema.index({ taskUpdate: 1 }, { sparse: true });
 // One active archive per generated payroll record; concurrent downloads must
 // not mint two active payslip archive records for the same payroll entry.
 documentSchema.index(
@@ -183,4 +233,8 @@ documentSchema.pre('save', async function (next) {
   next();
 });
 
-module.exports = mongoose.model('Document', documentSchema);
+const Document = mongoose.model('Document', documentSchema);
+Document.CONTEXTUAL_SCOPES = CONTEXTUAL_SCOPES;
+Document.CONTEXTUAL_CATEGORIES = CONTEXTUAL_CATEGORIES;
+
+module.exports = Document;

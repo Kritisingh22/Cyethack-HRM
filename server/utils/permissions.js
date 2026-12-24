@@ -21,7 +21,7 @@ const PERMISSIONS = {
     'performance:*', 'projects:*', 'documents:*', 'notices:*', 'helpdesk:*',
     'offboarding:*', 'reports:read', 'analytics:read', 'audit:read',
     'dailyReports:*', 'notifications:*', 'requirements:*', 'transfers:*',
-    'payslipRequests:*'
+    'payslipRequests:*', 'tasks:*'
   ],
 
   HR: [
@@ -42,7 +42,7 @@ const PERMISSIONS = {
     'notifications:read',
     'requirements:*', 'transfers:*',
     'payslipRequests:read', 'payslipRequests:create', 'payslipRequests:review',
-    'tasks:read', 'tasks:write',
+    'tasks:read', 'tasks:write', 'tasks:delete', 'tasks:approve', 'tasks:assign', 'tasks:report',
     'attendance:settings',
     'resources:write'
   ],
@@ -61,7 +61,7 @@ const PERMISSIONS = {
     'notifications:read',
     'requirements:read', 'requirements:write', 'requirements:read_own', 'requirements:write_own',
     'payslipRequests:read', 'payslipRequests:create', 'payslipRequests:review',
-    'tasks:read', 'tasks:write', 'tasks:approve',
+    'tasks:read', 'tasks:write', 'tasks:approve', 'tasks:assign', 'tasks:report',
     // own self-service
     'leaves:read_own', 'leaves:write_own', 'attendance:read_own', 'payroll:read_own',
     'employees:read_own', 'performance:read_own', 'projects:read_own', 'documents:read_own',
@@ -98,11 +98,15 @@ const MODULES = [
   'recruitment', 'documents', 'projects', 'reports', 'analytics',
   'requirements', 'transfers', 'notifications', 'settings', 'offboarding',
   'hiring', 'performance', 'helpdesk', 'notices', 'orgChart', 'dailyReports', 'audit',
-  'payslipRequests'
+  'payslipRequests', 'tasks'
 ];
 
 // Action list for permission management
-const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve', 'reject', 'download', 'export', 'manage', 'assignPermissions', 'review', 'resolve', 'cancel'];
+const ACTIONS = [
+  'view', 'create', 'edit', 'delete', 'approve', 'reject', 'download', 'export',
+  'manage', 'assignPermissions', 'review', 'resolve', 'cancel',
+  'read', 'write', 'assign', 'report', 'read_own', 'write_own',
+];
 
 function permissionsFor(role) { return PERMISSIONS[role] || []; }
 

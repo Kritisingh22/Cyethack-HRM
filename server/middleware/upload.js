@@ -30,6 +30,7 @@ const BASE_ALLOWED = [
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
 ];
 
 const extraAllowed = cfg.UPLOAD_ALLOWED_MIME
@@ -81,6 +82,7 @@ const MIME_EXTENSIONS = {
   'image/png': ['png'],
   'image/gif': ['gif'],
   'text/plain': ['txt'],
+  'text/csv': ['csv'],
 };
 
 /** Lower-case extension (no dot) of an uploaded filename, or ''. */
