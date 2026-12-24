@@ -42,3 +42,5 @@ Thumbs.db
 .vscode/
 .idea/
 LIGHTHOUSE_QA_FIX_REPORT.md
+*.md
+*.txt

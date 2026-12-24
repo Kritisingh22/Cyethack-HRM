@@ -19,7 +19,7 @@ const mongoose = require('mongoose');
 const Counter = require('./Counter');
 const { ROLES } = require('../utils/permissions');
 
-const TASK_STATUSES = ['To Do', 'In Progress', 'On Hold', 'Review', 'Completed', 'Cancelled'];
+const TASK_STATUSES = ['To Do', 'In Progress', 'On Hold', 'Review', 'Completed', 'Cancelled', 'Awaiting Team Lead'];
 const TASK_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
 const TASK_CATEGORIES = [
   'General',
@@ -90,6 +90,25 @@ const taskSchema = new mongoose.Schema(
     assignedHr: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', index: true },
     assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
     assignedByRole: { type: String, enum: ROLES },
+
+    teamLead: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', index: true },
+    assignmentMode: { type: String, enum: ['shared', 'split'], default: 'shared' },
+    parentTask: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', index: true },
+    assignedByLead: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
+    leadAssignedAt: { type: Date },
+
+    /* Per-employee progress for shared tasks (only used when assignmentMode === 'shared') */
+    assignees: {
+      type: [
+        {
+          employee: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+          status: { type: String, enum: TASK_STATUSES, default: 'To Do' },
+          progress: { type: Number, min: 0, max: 100, default: 0 },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
 
     priority: { type: String, enum: TASK_PRIORITIES, default: 'Medium', index: true },
     status: { type: String, enum: TASK_STATUSES, default: 'To Do', index: true },

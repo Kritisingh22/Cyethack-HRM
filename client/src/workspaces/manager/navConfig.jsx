@@ -12,6 +12,7 @@ import DocumentsPage from '../../pages/common/DocumentsPage';
 import DailyReportPage from '../../pages/common/DailyReportPage';
 import NotificationsPage from '../../pages/common/NotificationsPage';
 import AggregateDashboard from '../../pages/dashboards/AggregateDashboard';
+import TeamTaskAssignmentPage from './pages/TeamTaskAssignmentPage';
 
 // Import Manager-specific pages
 import { ManagerDashboard, MyTeamPage, TeamLeaveApprovalsPage, TeamPayslipRequestsPage, ManagerPayrollPage, ManagerTrainingPage, ManagerCertificationsPage, ManagerDocumentsPage } from './pages';
@@ -66,6 +67,7 @@ export const MANAGER_NAV_CONFIG = {
     { label: 'Team Payslip Requests', path: 'payslip-requests', icon: '📨', element: <TeamPayslipRequestsPage />, permission: MANAGER_NAV_PERMISSIONS['Team Payslip Requests'] },
     { label: 'Team Performance', path: 'performance', icon: '📈', element: list('Team Performance', '/api/performance', COLUMNS.performance, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Performance'] },
     { label: 'Team Daily Reports', path: 'daily-reports', icon: '📋', element: <DailyReportPage title="Team Daily Reports" scopeNote="Your team's reports" />, permission: MANAGER_NAV_PERMISSIONS['Team Daily Reports'] },
+    { label: 'Assign to My Team', path: 'assign-to-team', icon: '📋', element: <TeamTaskAssignmentPage />, permission: ['tasks:assign'] },
     { label: 'Team Projects', path: 'projects', icon: '🗂️', element: list('Team Projects', '/api/projects', COLUMNS.projects, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Projects'] },
     { label: 'Team Reports', path: 'reports', icon: '📊', element: <AggregateDashboard title="Team Reports" scopeNote="Your team only" accent={BLUE} />, permission: MANAGER_NAV_PERMISSIONS['Team Reports'] },
     { label: 'Team Payroll', path: 'payroll', icon: '💰', element: <ManagerPayrollPage />, permission: MANAGER_NAV_PERMISSIONS['Team Payroll'] },

@@ -406,6 +406,8 @@ export interface CreateTaskPayload {
   assignedTo?: string[];
   assignedManager?: string;
   assignedHr?: string;
+  teamLead?: string;
+  assignmentMode?: 'shared' | 'split';
   priority?: TaskPriority;
   startDate?: string;
   dueDate?: string;

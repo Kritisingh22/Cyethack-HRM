@@ -15,7 +15,7 @@ import NotificationsPage from '../../pages/common/NotificationsPage';
 import AggregateDashboard from '../../pages/dashboards/AggregateDashboard';
 
 // Import Employee-specific pages
-import { EmployeeDashboard, EmployeePayrollPage, MyManagerPage, EmployeePayslipRequestsPage, EmployeeTrainingPage, EmployeeCertificationsPage, EmployeeDocumentsPage } from './pages';
+import { EmployeeDashboard, EmployeePayrollPage, MyManagerPage, EmployeePayslipRequestsPage, EmployeeTrainingPage, EmployeeCertificationsPage, EmployeeDocumentsPage, EmployeeTaskListPage } from './pages';
 
 const PURPLE = '#8b5cf6';
 
@@ -24,6 +24,7 @@ const PURPLE = '#8b5cf6';
 export const EMPLOYEE_NAV_PERMISSIONS = {
   'Dashboard': [],
   'My Profile': [],
+  'My Tasks': ['tasks:write_own', 'tasks:read_own'],
   'My Attendance': ['attendance:read_own'],
   'My Leave': ['leaves:read_own'],
   'My Leave Calendar': ['leaves:read_own'],
@@ -57,6 +58,7 @@ export const EMPLOYEE_NAV_CONFIG = {
   nav: [
     { label: 'Dashboard', path: '', icon: '▦', element: <EmployeeDashboard />, permission: EMPLOYEE_NAV_PERMISSIONS['Dashboard'] },
     { label: 'My Profile', path: 'profile', icon: '👤', element: <ProfilePage />, permission: EMPLOYEE_NAV_PERMISSIONS['My Profile'] },
+    { label: 'My Tasks', path: 'tasks', icon: '📋', element: <EmployeeTaskListPage />, permission: EMPLOYEE_NAV_PERMISSIONS['My Tasks'] },
     { label: 'My Attendance', path: 'attendance', icon: '🕒', element: list('My Attendance', '/api/attendance', COLUMNS.attendance, 'Your records'), permission: EMPLOYEE_NAV_PERMISSIONS['My Attendance'] },
     { label: 'My Leave', path: 'leave', icon: '📅', element: <LeavePage title="My Leave" scopeNote="Your requests" />, permission: EMPLOYEE_NAV_PERMISSIONS['My Leave'] },
     { label: 'My Leave Calendar', path: 'leave-calendar', icon: '🗓️', element: <LeaveCalendarPage title="My Leave Calendar" scopeNote="Your leave by date" />, permission: EMPLOYEE_NAV_PERMISSIONS['My Leave Calendar'] },

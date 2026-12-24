@@ -31,6 +31,7 @@ export function TaskFormModal({ options, onClose, onCreated }: Props) {
   const { toast } = useToast();
   const canAssigned = Boolean(options.capabilities.canCreateAssigned);
   const canSelf = Boolean(options.capabilities.canCreateSelf);
+  const privileged = ['SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER'].includes(options.me?.role || '');
 
   const [taskType, setTaskType] = useState<TaskType>(
     canAssigned ? 'assigned' : 'self_declared',
@@ -43,6 +44,8 @@ export function TaskFormModal({ options, onClose, onCreated }: Props) {
   const [assignedTo, setAssignedTo] = useState<string[]>([]);
   const [assignedManager, setAssignedManager] = useState('');
   const [assignedHr, setAssignedHr] = useState('');
+  const [teamLead, setTeamLead] = useState<string | null>(null);
+  const [assignmentMode, setAssignmentMode] = useState<'shared' | 'split'>('shared');
   const [startDate, setStartDate] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [estimatedHours, setEstimatedHours] = useState('');
@@ -118,6 +121,8 @@ export function TaskFormModal({ options, onClose, onCreated }: Props) {
         .filter(Boolean),
       recruitment: recruitmentJob || undefined,
       candidateId: candidateId || undefined,
+      teamLead: teamLead || undefined,
+      assignmentMode: assignmentMode || 'shared',
     };
     if (taskType === 'assigned') {
       payload.assignedTo = assignedTo;
@@ -281,6 +286,44 @@ export function TaskFormModal({ options, onClose, onCreated }: Props) {
                 </div>
               ) : null}
             </div>
+            {privileged && (
+              <div className="field">
+                <label htmlFor="tf-team-lead">Team Lead (optional)</label>
+                <select
+                  id="tf-team-lead"
+                  value={teamLead || ''}
+                  onChange={(e) => setTeamLead(e.target.value || null)}
+                >
+                  <option value="">No team lead</option>
+                  {(options.employees || []).map((e) => {
+                    const id = idOf(e);
+                    return (
+                      <option key={id} value={id}>
+                        {employeeLabel(e)}
+                      </option>
+                    );
+                  })}
+                </select>
+                <small style={{ color: 'var(--muted)' }}>
+                  Select a manager who will be responsible for this task.
+                </small>
+              </div>
+            )}
+            {privileged && (
+              <>
+                <div className="field">
+                  <label htmlFor="tf-assignment-mode">Assignment mode</label>
+                  <select
+                    id="tf-assignment-mode"
+                    value={assignmentMode}
+                    onChange={(e) => setAssignmentMode(e.target.value)}
+                  >
+                    <option value="shared">Shared — one task, all employees work together</option>
+                    <option value="split">Split — each employee gets their own sub-task</option>
+                  </select>
+                </div>
+              </>
+            )}
             <div className="pt-grid-2">
               <div className="field">
                 <label htmlFor="tf-manager">Assigned manager (optional)</label>

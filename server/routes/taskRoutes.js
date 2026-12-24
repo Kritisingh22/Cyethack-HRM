@@ -55,6 +55,11 @@ router.post('/:id/deadline-decision', canWriteTasks, ctrl.decideDeadline);
 router.post('/:id/deadline-proposal', canWriteTasks, ctrl.update);
 router.patch('/:id/deadline-proposal', canWriteTasks, ctrl.update);
 
+/* Two-step assignment flow */
+router.post('/:id/lead-assign', requirePermission('tasks:assign'), ctrl.leadAssign);
+router.patch('/:id/assignees', requirePermission('tasks:assign'), ctrl.updateAssignees);
+router.get('/:id/lead', ctrl.leadTasks);
+
 /* Task documents (validated + authorised in the controller). */
 router.get('/:id/documents', canReadTasks, ctrl.listDocuments);
 router.post('/:id/documents', uploadLimiter, upload.single('file'), ctrl.uploadDocument);

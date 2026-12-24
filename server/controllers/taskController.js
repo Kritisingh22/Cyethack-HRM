@@ -737,6 +737,7 @@ exports.create = catchAsync(async (req, res) => {
   }
 
   let assignedTo;
+  let teamLead = null;
   if (!privileged) {
     if (!me) throw ApiError.badRequest('No employee record is linked to your account.');
     const rawAssigned = body.assignedTo !== undefined ? body.assignedTo : body.assignedEmployeeIds;
@@ -754,6 +755,14 @@ exports.create = catchAsync(async (req, res) => {
   } else {
     const rawAssigned = body.assignedTo !== undefined ? body.assignedTo : body.assignedEmployeeIds;
     assignedTo = await validateAssigneeList(user, rawAssigned);
+  }
+
+  // NEW: HR/Manager creates task and chooses a team lead (instead of assignedTo)
+  if (privileged && body.teamLead) {
+    teamLead = await resolveEmployeeRef(user, body.teamLead, 'teamLead', { requireScope: true });
+    // For privileged users creating assigned tasks with a team lead, we don't set assignedTo
+    // The team lead will assign employees later via lead-assign endpoint
+    assignedTo = [];
   }
 
   const project = await resolveProjectForTask(user, body.project);
@@ -820,6 +829,10 @@ exports.create = catchAsync(async (req, res) => {
     assignedHr: assignedHr || undefined,
     assignedBy: user._id,
     assignedByRole: user.role,
+    teamLead,
+    assignmentMode: body.assignmentMode || 'shared',
+    assignedByLead: user._id,
+    leadAssignedAt: new Date(),
     priority: body.priority || 'Medium',
     status,
     startDate: startDate || undefined,
@@ -898,6 +911,35 @@ function sameIdArray(a, b) {
   const left = (a || []).map(idOf).filter(Boolean);
   const right = (b || []).map(idOf).filter(Boolean);
   return left.length === right.length && left.every((v, i) => v === right[i]);
+}
+
+/* Calculate parent task progress and status from assignees (shared mode).
+   For split mode, the caller should check sub-task completion separately. */
+function calculateParentProgressAndStatus(task) {
+  let newProgress = task.progress;
+  let newStatus = task.status;
+
+  if (task.assignmentMode === 'shared') {
+    // Calculate progress from assignees
+    const assignees = task.assignees || [];
+    if (assignees.length > 0) {
+      const totalProgress = assignees.reduce((sum, a) => sum + (a.progress || 0), 0);
+      newProgress = Math.round(totalProgress / assignees.length);
+    }
+    // If all assignees are Completed, move to Review
+    const allCompleted = assignees.every((a) => a.status === 'Completed');
+    if (allCompleted && newStatus !== 'Review' && newStatus !== 'Cancelled') {
+      newStatus = 'Review';
+    }
+  } else if (task.assignmentMode === 'split') {
+    // For split mode, keep current progress; sub-task completion
+    // will trigger main task status change to Review independently.
+    // The main task progress can be calculated from sub-tasks by querying
+    // Task.find({ parentTask: task._id, deletedAt: null }). 
+    newProgress = task.progress;
+  }
+
+  return { newProgress, newStatus };
 }
 
 function sameValue(a, b) {
@@ -1149,7 +1191,7 @@ async function updateTaskInternal(req, res, { mode = 'generic' } = {}) {
     }
   }
 
-  /* ------------------------- deadline proposal workflow ------------------------- */
+/* ------------------------- deadline proposal workflow ------------------------- */
   let proposalActivityType = null;
   let deadlineProposed = false;
   let autoAccepted = false;
@@ -1322,6 +1364,21 @@ async function updateTaskInternal(req, res, { mode = 'generic' } = {}) {
   }
   metadata.mode = mode;
 
+  /* ------------------------- calculate parent progress/status ------------------------- */
+  /* Recalculate progress and status from assignees or sub-tasks after every change. */
+  const { newProgress, newStatus } = calculateParentProgressAndStatus(task);
+  if (task.progress !== newProgress) {
+    record('progress', task.progress, newProgress);
+    task.progress = newProgress;
+    progressChanged = true;
+  }
+  if (task.status !== newStatus && newStatus) {
+    record('status', task.status, newStatus);
+    task.status = newStatus;
+    statusChanged = true;
+  }
+  /* ------------------------------------------------------------------------------ */
+
   const activityPayload = {
     task: task._id,
     project: task.project || undefined,
@@ -1350,6 +1407,47 @@ async function updateTaskInternal(req, res, { mode = 'generic' } = {}) {
       priority: notificationPriority(task.priority),
       excludeUserIds: [user._id],
     });
+  }
+
+  /* Notify team lead and HR when task moves to Review (all sub-tasks completed) */
+  if (newStatus === 'Review' && task.status !== 'Review') {
+    await notifyTaskAudience(task, {
+      title: `Task under review: ${task.title}`,
+      message: `${actorName || user.role} moved ${task.referenceId || task.title} to Review. All assignees/sub-tasks are completed.`,
+      priority: 'Normal',
+      excludeUserIds: [user._id],
+    });
+  }
+
+  /* Check if all sibling sub-tasks are Completed (for split mode main task → Review) */
+  if (task.parentTask) {
+    const siblingSubTasks = await Task.find({
+      parentTask: task.parentTask,
+      deletedAt: null,
+    }).select('status');
+    const allCompleted = siblingSubTasks.every((st) => st.status === 'Completed');
+    if (allCompleted && task.assignmentMode === 'split') {
+      const mainTask = await Task.findById(task.parentTask);
+      if (mainTask && mainTask.status !== 'Review' && mainTask.status !== 'Cancelled') {
+        mainTask.status = 'Review';
+        mainTask.progress = 100;
+        await mainTask.save();
+        // Notify team lead and HR
+        const mainUser = req.user;
+        await notifyTaskAudience(mainTask, {
+          title: `Task under review: ${mainTask.title}`,
+          message: `All sub-tasks for ${mainTask.referenceId || mainTask.title} are completed. Task moved to Review.`,
+          priority: 'Normal',
+          excludeUserIds: [mainUser._id],
+        });
+        logAudit(req, {
+          action: 'task.subtask_all_completed',
+          targetType: 'Task',
+          targetId: mainTask._id,
+          description: `All sub-tasks completed for task ${mainTask.referenceId || mainTask.title}. Main task moved to Review.`,
+        });
+      }
+    }
   }
 
   logAudit(req, {
@@ -1467,7 +1565,301 @@ exports.decideDeadline = catchAsync(async (req, res) => {
   return updateTaskInternal(req, res, { mode: 'generic' });
 });
 
-/* -------------------------------- comments -------------------------------- */
+/* ------------------------------ lead assign ------------------------------ */
+exports.leadAssign = catchAsync(async (req, res) => {
+  if (!userHasPermission(req.user, 'tasks:assign')) {
+    throw ApiError.forbidden('You do not have permission to assign tasks.');
+  }
+  const task = await findTask(req.params.id);
+  if (!task) throw ApiError.notFound('Task not found.');
+
+  // Check: only the team lead who created the task, HR, or Admin can proceed
+  const user = req.user;
+  const me = await myEmployee(user);
+  const isLead = task.assignedByLead && String(task.assignedByLead) === String(user._id);
+  const isHrOrAdmin = ['SUPER_ADMIN', 'ADMIN', 'HR'].includes(user.role);
+  if (!isLead && !isHrOrAdmin) {
+    throw ApiError.forbidden('Only the team lead who created this task, HR or Admin can assign employees.');
+  }
+
+  // Check: employees must be within the team lead's team scope
+  const body = req.body || {};
+  const mode = body.mode;
+  if (!mode) throw ApiError.badRequest('Assignment mode is required (shared or split).');
+
+  if (mode === 'shared') {
+    const employeeIds = (body.employees || []).map(String).filter(Boolean);
+    // Validate each employee is in the team lead's team
+    for (const id of employeeIds) {
+      if (!(await canAssignEmployee(user, id))) {
+        throw ApiError.forbidden(`Employee ${id} is not within your team scope.`);
+      }
+    }
+    // Update task with shared mode assignees
+    const uniqueEmployeeIds = [...new Set(employeeIds)];
+    task.assignmentMode = 'shared';
+    task.assignedTo = uniqueEmployeeIds.map(String);
+    // Initialize assignees with per-employee progress tracking
+    const existingAssigneeIds = new Set((task.assignees || []).map((a) => String(a.employee)));
+    for (const id of uniqueEmployeeIds) {
+      if (!existingAssigneeIds.has(id)) {
+        task.assignees.push({
+          employee: id,
+          status: 'To Do',
+          progress: 0,
+          updatedAt: new Date(),
+        });
+      }
+    }
+    // Remove assignees that are no longer in the list
+    task.assignees = task.assignees.filter((a) => uniqueEmployeeIds.includes(String(a.employee)));
+    // Set status based on mode - shared tasks start as In Progress when employees are assigned
+    if (task.status === 'Awaiting Team Lead') {
+      task.status = 'In Progress';
+    }
+  } else if (mode === 'split') {
+    const items = body.items || [];
+    if (!Array.isArray(items) || items.length === 0) {
+      throw ApiError.badRequest('At least one employee item is required for split mode.');
+    }
+    // Create sub-tasks for split mode
+    const subTasks = [];
+    for (const item of items) {
+      // Validate employee is in team lead's team
+      if (!(await canAssignEmployee(user, String(item.employee)))) {
+        throw ApiError.forbidden(`Employee ${item.employee} is not within your team scope.`);
+      }
+
+      const subTask = new Task({
+        title: item.title || task.title,
+        description: item.description || task.description,
+        project: task.project,
+        category: task.category,
+        taskType: 'assigned',
+        createdBy: user._id,
+        creatorRole: user.role,
+        creatorEmployee: me ? me._id : undefined,
+        assignedTo: [String(item.employee)],
+        assignedManager: task.assignedManager,
+        assignedHr: task.assignedHr,
+        assignedBy: user._id,
+        assignedByRole: user.role,
+        parentTask: task._id,
+        assignmentMode: 'split',
+        teamLead: task.teamLead,
+        assignedByLead: user._id,
+        leadAssignedAt: new Date(),
+        priority: item.priority || task.priority,
+        status: 'To Do',
+        startDate: item.startDate || task.startDate,
+        dueDate: item.dueDate || task.dueDate,
+        progress: 0,
+        estimatedHours: item.estimatedHours,
+        actualHours: 0,
+        tags: item.tags || task.tags,
+        recruitment: task.recruitment,
+        recruitmentCandidate: task.recruitmentCandidate,
+      });
+      await subTask.save();
+      subTasks.push(subTask);
+    }
+    // Mark main task as split mode and clear assignedTo
+    task.assignmentMode = 'split';
+    task.assignedTo = [];
+    // Clear assignees since split mode uses sub-tasks
+    task.assignees = [];
+    // Update task last activity
+    task.lastActivityAt = new Date();
+  } else {
+    throw ApiError.badRequest('Invalid assignment mode. Must be "shared" or "split".');
+  }
+
+  await task.save();
+
+  // Persist activity
+  const actorName = await actorNameFor(user);
+  let activityType = 'assigned';
+  let activityDescription = '';
+  if (mode === 'shared') {
+    activityDescription = `Task assigned to ${employeeIds.length} employee(s) in shared mode.`;
+  } else if (mode === 'split') {
+    activityDescription = `${subTasks.length} sub-task(s) created in split mode.`;
+    activityType = 'split_created';
+  }
+
+  const activity = await TaskActivity.create({
+    task: task._id,
+    project: task.project || undefined,
+    type: activityType,
+    updatedBy: user._id,
+    updatedByRole: user.role,
+    actorName,
+    previousStatus: null,
+    newStatus: task.status,
+    previousProgress: 0,
+    progress: task.progress,
+    updateDescription: activityDescription,
+  });
+
+  // Notify assigned employees
+  await notifyTaskAudience(task, {
+    title: `Task assigned: ${task.title}`,
+    message: `${actorName || user.role} assigned ${task.referenceId || task.title} to you.`,
+    priority: notificationPriority(task.priority),
+    excludeUserIds: [user._id],
+    extraEmployeeIds: mode === 'shared' ? task.assignedTo || [] : subTasks.slice(0, 3).map((st) => st.assignedTo[0]),
+  });
+
+  logAudit(req, {
+    action: mode === 'shared' ? 'task.lead_assign_shared' : 'task.lead_assign_split',
+    targetType: 'Task',
+    targetId: task._id,
+    description: `Lead assigned employees to task ${task.referenceId || task.title} in ${mode} mode`,
+  });
+
+  const populated = await taskPopulate(Task.findById(task._id));
+  const permissions = await taskPermissions(user, task);
+  res.json({ task: serializeTask(populated, user), activity: serializeActivity(activity), permissions });
+});
+
+/* ------------------------------ update assignees ------------------------------ */
+exports.updateAssignees = catchAsync(async (req, res) => {
+  const task = await findTask(req.params.id);
+  if (!task) throw ApiError.notFound('Task not found.');
+
+  const user = req.user;
+  // Only team lead, HR, or Admin can update assignees
+  const isLead = task.assignedByLead && String(task.assignedByLead) === String(user._id);
+  const isHrOrAdmin = ['SUPER_ADMIN', 'ADMIN', 'HR'].includes(user.role);
+  if (!isLead && !isHrOrAdmin) {
+    throw ApiError.forbidden('Only the team lead, HR or Admin can update task assignees.');
+  }
+
+  // Cannot modify completed tasks
+  if (task.status === 'Completed' || task.status === 'Cancelled') {
+    throw ApiError.badRequest('Cannot update assignees on a Completed or Cancelled task.');
+  }
+
+  const body = req.body || {};
+  const action = body.action; // 'add' or 'remove'
+  const employeeIds = body.employeeIds || [];
+
+  if (action === 'add') {
+    // Validate employees are within team scope
+    for (const id of employeeIds) {
+      if (!(await canAssignEmployee(user, id))) {
+        throw ApiError.forbidden(`Employee ${id} is not within your team scope.`);
+      }
+    }
+    const uniqueIds = [...new Set([...(task.assignedTo || []), ...employeeIds].map(String))];
+    task.assignedTo = uniqueIds;
+
+    // Update assignees array for shared mode progress tracking
+    if (task.assignmentMode === 'shared') {
+      const existingEmployeeIds = new Set((task.assignees || []).map((a) => String(a.employee)));
+      for (const id of uniqueIds) {
+        if (!existingEmployeeIds.has(id)) {
+          task.assignees.push({
+            employee: id,
+            status: task.status || 'To Do',
+            progress: 0,
+            updatedAt: new Date(),
+          });
+        }
+      }
+      // Remove assignees not in the new list
+      task.assignees = task.assignees.filter((a) => uniqueIds.includes(String(a.employee)));
+    }
+  } else if (action === 'remove') {
+    const removeIds = employeeIds.map(String);
+    task.assignedTo = (task.assignedTo || []).filter((id) => !removeIds.includes(String(id)));
+
+    // Update assignees array - remove removed employees
+    if (task.assignmentMode === 'shared') {
+      task.assignees = (task.assignees || []).filter((a) => !removeIds.includes(String(a.employee)));
+    }
+  } else {
+    throw ApiError.badRequest('Invalid action. Must be "add" or "remove".');
+  }
+
+  await task.save();
+
+  // Persist activity
+  const actorName = await actorNameFor(user);
+  const activity = await TaskActivity.create({
+    task: task._id,
+    project: task.project || undefined,
+    type: 'assigned',
+    updatedBy: user._id,
+    updatedByRole: user.role,
+    actorName,
+    previousStatus: task.status,
+    newStatus: task.status,
+    previousProgress: task.progress,
+    progress: task.progress,
+    updateDescription: `Assignees ${action}ed: ${employeeIds.length} employee(s)`,
+  });
+
+  // Notify affected employees
+  const affectedIds = mode === 'shared' ? task.assignedTo || [] : [];
+  await notifyTaskAudience(task, {
+    title: `Task assignments updated: ${task.title}`,
+    message: `${actorName || user.role} updated assignments for ${task.referenceId || task.title}.`,
+    priority: notificationPriority(task.priority),
+    excludeUserIds: [user._id],
+    extraEmployeeIds: affectedIds,
+  });
+
+  logAudit(req, {
+    action: 'task.assignees_update',
+    targetType: 'Task',
+    targetId: task._id,
+    description: `Updated assignees for task ${task.referenceId || task.title}`,
+  });
+
+  const populated = await taskPopulate(Task.findById(task._id));
+  const permissions = await taskPermissions(user, task);
+  res.json({ task: serializeTask(populated, user), activity: serializeActivity(activity), permissions });
+});
+
+/* ---------------------------- lead tasks ---------------------------- */
+exports.leadTasks = catchAsync(async (req, res) => {
+  const user = req.user;
+  const me = await myEmployee(user);
+  const reach = await teamEmployeeIds(user);
+
+  // Build filter for tasks the team lead can see/manage
+  const filter = { deletedAt: null };
+
+  // Tasks created by this user (my tasks view)
+  if (me) {
+    filter.$or = filter.$or || [];
+    filter.$or.push({ createdBy: user._id });
+  }
+
+  // Tasks where this user is the assigned team lead
+  if (taskSchema.path('teamLead')) {
+    filter.teamLead = me ? me._id : null;
+  }
+
+  // Tasks where this user is the assignedByLead (lead-assigned tasks)
+  filter.assignedByLead = user._id;
+
+  // For managers, also include their team's tasks
+  if (user.role === 'MANAGER' && reach && reach.length) {
+    filter.$or = filter.$or || [];
+    filter.$or.push({ assignedManager: { $in: reach } });
+    filter.$or.push({ assignedTo: { $in: reach } });
+  }
+
+  const tasks = await Task.find(filter)
+    .populate('project', 'projectId name')
+    .populate('teamLead', 'employeeId fullName')
+    .sort({ createdAt: -1 });
+  res.json({ tasks });
+});
+
+/* ------------------------------ comments -------------------------------- */
 
 exports.addComment = catchAsync(async (req, res) => {
   if (!userHasAnyPermission(req.user, ['tasks:write', 'tasks:write_own'])) {
