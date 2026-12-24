@@ -2,7 +2,6 @@
  * Single source of truth for Manager workspace: roles, navigation items, and their permissions.
  * Each nav item defines the label, path, icon, page component, and required permissions.
  * The SAME config drives BOTH the sidebar links and the router. */
-import { COLUMNS } from '../../components/columns';
 import ResourcePage from '../../pages/common/ResourcePage';
 import LeavePage from '../../pages/common/LeavePage';
 import LeaveCalendarPage from '../../pages/common/LeaveCalendarPage';
@@ -13,6 +12,8 @@ import DailyReportPage from '../../pages/common/DailyReportPage';
 import NotificationsPage from '../../pages/common/NotificationsPage';
 import AggregateDashboard from '../../pages/dashboards/AggregateDashboard';
 import TeamTaskAssignmentPage from './pages/TeamTaskAssignmentPage';
+import EmployeeDirectoryPage from './pages/EmployeeDirectoryPage';
+import EmployeeDetailsPage from './pages/EmployeeDetailsPage';
 
 // Import Manager-specific pages
 import { ManagerDashboard, MyTeamPage, TeamLeaveApprovalsPage, TeamPayslipRequestsPage, ManagerPayrollPage, ManagerTrainingPage, ManagerCertificationsPage, ManagerDocumentsPage } from './pages';
@@ -44,6 +45,46 @@ export const MANAGER_NAV_PERMISSIONS = {
   'Org Chart': [],
   'Requirements': ['requirements:read', 'requirements:write'],
   'My Profile': [],
+  'Employee Directory': ['employees:read'],
+  'Employee Details': ['employees:read'],
+};
+
+// Column definitions for commonly used DataTable views.
+// These are defined inline here so the `list` helper can use them
+// without relying on a shared COLUMNS module that may not exist.
+const ATTENDANCE_COLUMNS = [
+  { label: 'Employee', get: (r) => r.employeeId || r.fullName || '—' },
+  { label: 'Date', get: (r) => r.date ? new Date(r.date).toLocaleDateString('en-IN') : '—' },
+  { label: 'Type', get: (r) => r.type || '—' },
+  { label: 'Status', get: (r) => r.status || '—' },
+];
+
+const PERFORMANCE_COLUMNS = [
+  { label: 'Employee', get: (r) => r.employeeId || r.fullName || '—' },
+  { label: 'Metric', get: (r) => r.metric || '—' },
+  { label: 'Score', get: (r) => r.score || '—' },
+  { label: 'Rating', get: (r) => r.rating || '—' },
+];
+
+const PROJECTS_COLUMNS = [
+  { label: 'Project', get: (r) => r.name || r.title || '—' },
+  { label: 'Role', get: (r) => r.role || '—' },
+  { label: 'Status', get: (r) => r.status || '—' },
+  { label: 'Start Date', get: (r) => r.startDate ? new Date(r.startDate).toLocaleDateString('en-IN') : '—' },
+];
+
+const NOTICES_COLUMNS = [
+  { label: 'Title', get: (r) => r.title || '—' },
+  { label: 'Author', get: (r) => r.author || '—' },
+  { label: 'Posted', get: (r) => r.postedAt ? new Date(r.postedAt).toLocaleDateString('en-IN') : '—' },
+  { label: 'Category', get: (r) => r.category || '—' },
+];
+
+const HELPDESK_COLUMNS = [
+  { label: 'Title', get: (r) => r.title || '—' },
+  { label: 'Status', get: (r) => r.status || '—' },
+  { label: 'Priority', get: (r) => r.priority || '—' },
+  { label: 'Created', get: (r) => r.createdAt ? new Date(r.createdAt).toLocaleDateString('en-IN') : '—' },
 };
 
 // convenience builders
@@ -60,26 +101,28 @@ export const MANAGER_NAV_CONFIG = {
   nav: [
     { label: 'Dashboard', path: '', icon: '▦', element: <ManagerDashboard />, permission: MANAGER_NAV_PERMISSIONS['Dashboard'] },
     { label: 'My Team', path: 'team', icon: '👥', element: <MyTeamPage />, permission: MANAGER_NAV_PERMISSIONS['My Team'] },
-    { label: 'Team Attendance', path: 'attendance', icon: '🕒', element: list('Team Attendance', '/api/attendance', COLUMNS.attendance, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Attendance'] },
+    { label: 'Team Attendance', path: 'attendance', icon: '🕒', element: list('Team Attendance', '/api/attendance', ATTENDANCE_COLUMNS, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Attendance'] },
     { label: 'Team Leave', path: 'leave', icon: '📅', element: <LeavePage title="Team Leave" scopeNote="Your team only" />, permission: MANAGER_NAV_PERMISSIONS['Team Leave'] },
     { label: 'Team Leave Calendar', path: 'leave-calendar', icon: '🗓️', element: <LeaveCalendarPage title="Team Leave Calendar" scopeNote="Your team's leave by date" />, permission: MANAGER_NAV_PERMISSIONS['Team Leave Calendar'] },
     { label: 'Team Leave Approvals', path: 'leave-approvals', icon: '✅', element: <TeamLeaveApprovalsPage />, permission: MANAGER_NAV_PERMISSIONS['Team Leave Approvals'] },
     { label: 'Team Payslip Requests', path: 'payslip-requests', icon: '📨', element: <TeamPayslipRequestsPage />, permission: MANAGER_NAV_PERMISSIONS['Team Payslip Requests'] },
-    { label: 'Team Performance', path: 'performance', icon: '📈', element: list('Team Performance', '/api/performance', COLUMNS.performance, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Performance'] },
+    { label: 'Team Performance', path: 'performance', icon: '📈', element: list('Team Performance', '/api/performance', PERFORMANCE_COLUMNS, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Performance'] },
     { label: 'Team Daily Reports', path: 'daily-reports', icon: '📋', element: <DailyReportPage title="Team Daily Reports" scopeNote="Your team's reports" />, permission: MANAGER_NAV_PERMISSIONS['Team Daily Reports'] },
     { label: 'Assign to My Team', path: 'assign-to-team', icon: '📋', element: <TeamTaskAssignmentPage />, permission: ['tasks:assign'] },
-    { label: 'Team Projects', path: 'projects', icon: '🗂️', element: list('Team Projects', '/api/projects', COLUMNS.projects, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Projects'] },
+    { label: 'Team Projects', path: 'projects', icon: '🗂️', element: list('Team Projects', '/api/projects', PROJECTS_COLUMNS, 'Your team only'), permission: MANAGER_NAV_PERMISSIONS['Team Projects'] },
     { label: 'Team Reports', path: 'reports', icon: '📊', element: <AggregateDashboard title="Team Reports" scopeNote="Your team only" accent={BLUE} />, permission: MANAGER_NAV_PERMISSIONS['Team Reports'] },
     { label: 'Team Payroll', path: 'payroll', icon: '💰', element: <ManagerPayrollPage />, permission: MANAGER_NAV_PERMISSIONS['Team Payroll'] },
     { label: 'Team Training', path: 'training', icon: '🎓', element: <ManagerTrainingPage />, permission: MANAGER_NAV_PERMISSIONS['Team Training'] },
     { label: 'Team Certifications', path: 'certifications', icon: '🏆', element: <ManagerCertificationsPage />, permission: MANAGER_NAV_PERMISSIONS['Team Certifications'] },
     { label: 'Team Documents', path: 'team-documents', icon: '📁', element: <ManagerDocumentsPage />, permission: MANAGER_NAV_PERMISSIONS['Team Documents'] },
     { label: 'Documents', path: 'documents', icon: '📄', element: <DocumentsPage />, permission: MANAGER_NAV_PERMISSIONS['Documents'] },
-    { label: 'Notices', path: 'notices', icon: '📢', element: list('Notice Board', '/api/notices', COLUMNS.notices, 'Company announcements'), permission: MANAGER_NAV_PERMISSIONS['Notices'] },
+    { label: 'Notices', path: 'notices', icon: '📢', element: list('Notice Board', '/api/notices', NOTICES_COLUMNS, 'Company announcements'), permission: MANAGER_NAV_PERMISSIONS['Notices'] },
     { label: 'Notifications', path: 'notifications', icon: '🔔', element: <NotificationsPage />, permission: MANAGER_NAV_PERMISSIONS['Notifications'] },
-    { label: 'Helpdesk', path: 'helpdesk', icon: '🎫', element: list('Helpdesk', '/api/helpdesk', COLUMNS.helpdesk, 'Tickets'), permission: MANAGER_NAV_PERMISSIONS['Helpdesk'] },
+    { label: 'Helpdesk', path: 'helpdesk', icon: '🎫', element: list('Helpdesk', '/api/helpdesk', HELPDESK_COLUMNS, 'Tickets'), permission: MANAGER_NAV_PERMISSIONS['Helpdesk'] },
     { label: 'Org Chart', path: 'org-chart', icon: '🌳', element: <OrgChartPage />, permission: MANAGER_NAV_PERMISSIONS['Org Chart'] },
     { label: 'Requirements', path: 'requirements', icon: '📋', element: <RequirementPage />, permission: MANAGER_NAV_PERMISSIONS['Requirements'] },
-    { label: 'My Profile', path: 'profile', icon: '👤', element: <ProfilePage />, permission: MANAGER_NAV_PERMISSIONS['My Profile'] }
+    { label: 'My Profile', path: 'profile', icon: '👤', element: <ProfilePage />, permission: MANAGER_NAV_PERMISSIONS['My Profile'] },
+    { label: 'Employee Directory', path: 'employee-directory', icon: '📋', element: <EmployeeDirectoryPage />, permission: MANAGER_NAV_PERMISSIONS['Employee Directory'] },
+    { label: 'Employee Details', path: 'employee-details/:employeeId', icon: '👤', element: <EmployeeDetailsPage />, permission: MANAGER_NAV_PERMISSIONS['Employee Details'] }
   ]
 };
